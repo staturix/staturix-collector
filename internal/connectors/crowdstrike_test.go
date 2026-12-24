@@ -12,10 +12,19 @@ import (
 )
 
 func TestCrowdStrikeLiveRESTCollect(t *testing.T) {
+	var revoked bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/oauth2/token" {
 			_, _ = w.Write([]byte(`{"access_token": "cs-bearer-xyz", "token_type": "bearer", "expires_in": 1800}`))
+			return
+		}
+		if r.URL.Path == "/oauth2/revoke" {
+			u, p, ok := r.BasicAuth()
+			if ok && u == "client-id" && p == "client-secret" {
+				revoked = true
+			}
+			w.WriteHeader(http.StatusOK)
 			return
 		}
 		if r.Header.Get("Authorization") != "Bearer cs-bearer-xyz" {
@@ -55,9 +64,12 @@ func TestCrowdStrikeLiveRESTCollect(t *testing.T) {
 	})
 	conn.client = srv.Client()
 
-	env, err := conn.Collect(context.Background(), "tnt_savannah_bank_ke", "1.0.2", false)
+	env, err := conn.Collect(context.Background(), "tnt_savannah_bank_ke", "1.3.0", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if !revoked {
+		t.Fatal("expected POST /oauth2/revoke token cleanup after collection")
 	}
 	if err := env.Validate(); err != nil {
 		t.Fatalf("zero-PII validation failed: %v", err)
@@ -71,5 +83,39 @@ func TestCrowdStrikeLiveRESTCollect(t *testing.T) {
 	}
 	if env.Metrics["prevention_policies_enforced_pct"] != 50.0 {
 		t.Fatalf("expected 50.0%% prevention enforcement, got %v", env.Metrics["prevention_policies_enforced_pct"])
+	}
+}
+
+func TestCrowdStrikeZeroHostsReturnsInvalidNot100Pct(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/oauth2/token" {
+			_, _ = w.Write([]byte(`{"access_token": "cs-bearer-zero"}`))
+			return
+		}
+		if r.URL.Path == "/oauth2/revoke" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		_, _ = w.Write([]byte(`{"meta": {"pagination": {"total": 0}}}`))
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_CS_ID", "id")
+	t.Setenv("TEST_CS_SECRET", "sec")
+	conn := NewCrowdStrikeConnector("Endpoint / XDR", config.ConnectorConfig{
+		Enabled:     true,
+		BaseURL:     srv.URL,
+		ClientIDEnv: "TEST_CS_ID",
+		SecretEnv:   "TEST_CS_SECRET",
+	})
+	conn.client = srv.Client()
+
+	env, err := conn.Collect(context.Background(), "tnt_test", "1.3.0", false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if env.Outcome != schema.OutcomeInvalid || env.HealthStatus != schema.HealthUnknown {
+		t.Fatalf("expected INVALID/UNKNOWN on zero hosts, got %s/%s", env.Outcome, env.HealthStatus)
 	}
 }

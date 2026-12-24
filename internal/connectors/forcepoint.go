@@ -1,6 +1,7 @@
 package connectors
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,8 +14,9 @@ import (
 	"github.com/staturix/staturix-collector/internal/schema"
 )
 
-// ForcepointConnector queries Forcepoint Security Manager (FSM) DLP REST API using
-// strictly read-only system health, endpoint summary, and policy enforcement endpoints.
+// ForcepointConnector queries Forcepoint Security Manager (FSM) DLP REST API (/dlp/rest/v1)
+// using strictly read-only deployment health and policy enforcement endpoints.
+// Also supports bank-side summary-proxy endpoints (/system/health, /endpoints/summary, /policies/summary).
 //
 // Strictly NEVER queries /incidents, DLP forensic evidence, matched text, or user identities.
 type ForcepointConnector struct {
@@ -30,15 +32,33 @@ func NewForcepointConnector(domain string, cfg config.ConnectorConfig) *Forcepoi
 func (c *ForcepointConnector) Name() string   { return "forcepoint_dlp" }
 func (c *ForcepointConnector) Domain() string { return c.domain }
 
+type fpAuthResp struct {
+	AccessToken string `json:"access_token"`
+}
+
+type fpDeployStatusResp struct {
+	Status     string `json:"status"`
+	Components []struct {
+		Status string `json:"status"`
+	} `json:"components"`
+}
+
+type fpSeverityActionResp struct {
+	Rules []struct {
+		Enabled *bool  `json:"enabled"`
+		Action  string `json:"action"`
+	} `json:"rules"`
+}
+
 type fpHealthResp struct {
-	PolicyEngineUptimePct float64 `json:"policy_engine_uptime_pct"`
-	Status                string  `json:"status"`
+	PolicyEngineUptimePct *float64 `json:"policy_engine_uptime_pct"`
+	Status                string   `json:"status"`
 }
 
 type fpEndpointsSummaryResp struct {
-	Active7d         int `json:"active_7d"`
-	Stale30d         int `json:"stale_30d"`
-	VersionCompliant int `json:"version_compliant"`
+	Active7d         *int `json:"active_7d"`
+	Stale30d         int  `json:"stale_30d"`
+	VersionCompliant int  `json:"version_compliant"`
 }
 
 type fpPoliciesSummaryResp struct {
@@ -72,59 +92,204 @@ func (c *ForcepointConnector) Collect(ctx context.Context, tenantID, collectorVe
 		return nil, fmt.Errorf("forcepoint_dlp: base_url is required")
 	}
 
-	token := strings.TrimSpace(os.Getenv(c.cfg.APIKeyEnv))
-	if token == "" {
-		return nil, fmt.Errorf("forcepoint_dlp: missing local env var %s", c.cfg.APIKeyEnv)
+	token, err := c.authenticate(ctx, httpClient, baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("forcepoint_dlp auth failed: %w", err)
 	}
 
-	var healthResp fpHealthResp
-	if err := c.getJSON(ctx, httpClient, baseURL+"/system/health", token, &healthResp); err != nil {
+	// 1. Policy Engine / Deployment Health (official GET /deploy/status, fallback /system/health)
+	engineUptimePct, engineState, err := c.fetchEngineHealth(ctx, httpClient, baseURL, token)
+	if err != nil {
 		return nil, fmt.Errorf("forcepoint_dlp health query: %w", err)
 	}
 
+	// 2. Policy Blocking vs. Audit-Only Enforcement (official GET /policy/rules/severity-action, fallback /policies/summary)
+	blockingPols, totalPols, err := c.fetchPolicyEnforcement(ctx, httpClient, baseURL, token)
+	if err != nil {
+		return nil, fmt.Errorf("forcepoint_dlp policies query: %w", err)
+	}
+	if totalPols == 0 {
+		return schema.NewFailureEnvelope(
+			tenantID, collectorVersion, c.Name(), c.domain,
+			schema.OutcomeInvalid, schema.HealthUnknown, "no_active_policies_reported",
+		), nil
+	}
+	blockingPct := clampPct(float64(blockingPols) / float64(totalPols) * 100.0)
+
+	metrics := map[string]float64{
+		"policy_engine_uptime_pct":       clampPct(engineUptimePct),
+		"policies_blocking_vs_audit_pct": blockingPct,
+	}
+
+	// 3. Optional Endpoint Agent Summary (supported via /endpoints/summary proxy; skipped cleanly on 404 for stock FSM)
 	var epResp fpEndpointsSummaryResp
-	if err := c.getJSON(ctx, httpClient, baseURL+"/endpoints/summary", token, &epResp); err != nil {
-		return nil, fmt.Errorf("forcepoint_dlp endpoints summary query: %w", err)
-	}
-
-	var polResp fpPoliciesSummaryResp
-	if err := c.getJSON(ctx, httpClient, baseURL+"/policies/summary", token, &polResp); err != nil {
-		return nil, fmt.Errorf("forcepoint_dlp policies summary query: %w", err)
-	}
-
-	var licenseUtilPct float64
-	if c.cfg.LicensedQty > 0 {
-		licenseUtilPct = clampPct(float64(epResp.Active7d) / float64(c.cfg.LicensedQty) * 100.0)
-	}
-
-	agentVersionCompliantPct := 100.0
-	if epResp.Active7d > 0 {
-		agentVersionCompliantPct = clampPct(float64(epResp.VersionCompliant) / float64(epResp.Active7d) * 100.0)
-	}
-
-	totalPols := polResp.BlockingMode + polResp.AuditOnlyMode
-	blockingPct := 100.0
-	if totalPols > 0 {
-		blockingPct = clampPct(float64(polResp.BlockingMode) / float64(totalPols) * 100.0)
+	epErr := c.getJSON(ctx, httpClient, baseURL+"/endpoints/summary", token, &epResp)
+	var agentVersionCompliantPct float64
+	hasEndpointMetrics := false
+	if epErr == nil && epResp.Active7d != nil {
+		hasEndpointMetrics = true
+		active7d := *epResp.Active7d
+		if active7d < 0 {
+			active7d = 0
+		}
+		var licenseUtilPct float64
+		if c.cfg.LicensedQty > 0 {
+			licenseUtilPct = clampPct(float64(active7d) / float64(c.cfg.LicensedQty) * 100.0)
+		}
+		if active7d > 0 {
+			agentVersionCompliantPct = clampPct(float64(epResp.VersionCompliant) / float64(active7d) * 100.0)
+		}
+		metrics["endpoints_active_7d"] = float64(active7d)
+		metrics["endpoints_stale_30d"] = float64(epResp.Stale30d)
+		metrics["endpoints_licensed"] = float64(c.cfg.LicensedQty)
+		metrics["licenses_utilized_pct"] = licenseUtilPct
+		metrics["agent_version_compliant_pct"] = agentVersionCompliantPct
+	} else if epErr != nil && !isHTTPNotFound(epErr) {
+		return nil, fmt.Errorf("forcepoint_dlp endpoints summary query: %w", epErr)
 	}
 
 	status := schema.HealthHealthy
-	if strings.EqualFold(healthResp.Status, "DOWN") {
+	if engineState == "DOWN" || engineUptimePct == 0 {
 		status = schema.HealthOffline
-	} else if strings.EqualFold(healthResp.Status, "DEGRADED") || blockingPct < 80.0 || agentVersionCompliantPct < 85.0 {
+	} else if engineState == "DEGRADED" || engineUptimePct < 98.0 || blockingPct < 80.0 || (hasEndpointMetrics && agentVersionCompliantPct < 85.0) {
 		status = schema.HealthDegraded
 	}
 
-	metrics := map[string]float64{
-		"endpoints_active_7d":            float64(epResp.Active7d),
-		"endpoints_stale_30d":            float64(epResp.Stale30d),
-		"endpoints_licensed":             float64(c.cfg.LicensedQty),
-		"licenses_utilized_pct":          licenseUtilPct,
-		"policy_engine_uptime_pct":       clampPct(healthResp.PolicyEngineUptimePct),
-		"policies_blocking_vs_audit_pct": blockingPct,
-		"agent_version_compliant_pct":    agentVersionCompliantPct,
-	}
 	return schema.NewEnvelope(tenantID, collectorVersion, c.Name(), c.domain, status, metrics), nil
+}
+
+func (c *ForcepointConnector) authenticate(ctx context.Context, client *http.Client, baseURL string) (string, error) {
+	// Mode 1: Pre-supplied JWT Bearer token via APIKeyEnv
+	if c.cfg.APIKeyEnv != "" {
+		if tok := strings.TrimSpace(os.Getenv(c.cfg.APIKeyEnv)); tok != "" {
+			return tok, nil
+		}
+	}
+
+	// Mode 2: Official Forcepoint DLP FSM JWT Login (POST /dlp/rest/v1/auth/access-token)
+	if c.cfg.UsernameEnv != "" && c.cfg.PasswordEnv != "" {
+		user := os.Getenv(c.cfg.UsernameEnv)
+		pass := os.Getenv(c.cfg.PasswordEnv)
+		if user != "" && pass != "" {
+			payload, _ := json.Marshal(map[string]string{
+				"username": user,
+				"password": pass,
+			})
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/auth/access-token", bytes.NewReader(payload))
+			if err != nil {
+				return "", err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json")
+			resp, err := client.Do(req)
+			if err != nil {
+				return "", err
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				return "", fmt.Errorf("auth/access-token returned HTTP %d", resp.StatusCode)
+			}
+			var out fpAuthResp
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&out); err != nil {
+				return "", err
+			}
+			if strings.TrimSpace(out.AccessToken) == "" {
+				return "", fmt.Errorf("empty access_token from Forcepoint FSM")
+			}
+			return strings.TrimSpace(out.AccessToken), nil
+		}
+	}
+
+	return "", fmt.Errorf("set local env var %s (or %s + %s)", c.cfg.APIKeyEnv, c.cfg.UsernameEnv, c.cfg.PasswordEnv)
+}
+
+func (c *ForcepointConnector) fetchEngineHealth(ctx context.Context, client *http.Client, baseURL, token string) (float64, string, error) {
+	// Official Forcepoint FSM endpoint: GET /deploy/status
+	var deployResp fpDeployStatusResp
+	err := c.getJSON(ctx, client, baseURL+"/deploy/status", token, &deployResp)
+	if err == nil {
+		if len(deployResp.Components) > 0 {
+			var up int
+			for _, comp := range deployResp.Components {
+				if isForcepointStatusHealthy(comp.Status) {
+					up++
+				}
+			}
+			pct := clampPct(float64(up) / float64(len(deployResp.Components)) * 100.0)
+			if up == 0 {
+				return 0, "DOWN", nil
+			}
+			if up < len(deployResp.Components) {
+				return pct, "DEGRADED", nil
+			}
+			return pct, "UP", nil
+		}
+		if deployResp.Status != "" {
+			if isForcepointStatusHealthy(deployResp.Status) {
+				return 100.0, "UP", nil
+			}
+			if strings.EqualFold(deployResp.Status, "FAILED") || strings.EqualFold(deployResp.Status, "DOWN") {
+				return 0.0, "DOWN", nil
+			}
+			return 75.0, "DEGRADED", nil
+		}
+	} else if !isHTTPNotFound(err) {
+		return 0, "", err
+	}
+
+	// Fallback: summary proxy GET /system/health
+	var healthResp fpHealthResp
+	if err := c.getJSON(ctx, client, baseURL+"/system/health", token, &healthResp); err != nil {
+		return 0, "", err
+	}
+	if healthResp.PolicyEngineUptimePct == nil {
+		return 0, "", fmt.Errorf("missing policy_engine_uptime_pct in /system/health")
+	}
+	state := "UP"
+	if strings.EqualFold(healthResp.Status, "DOWN") {
+		state = "DOWN"
+	} else if strings.EqualFold(healthResp.Status, "DEGRADED") {
+		state = "DEGRADED"
+	}
+	return *healthResp.PolicyEngineUptimePct, state, nil
+}
+
+func isForcepointStatusHealthy(st string) bool {
+	switch strings.ToLower(strings.TrimSpace(st)) {
+	case "up", "running", "deployed", "synced", "success", "healthy", "completed":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *ForcepointConnector) fetchPolicyEnforcement(ctx context.Context, client *http.Client, baseURL, token string) (int, int, error) {
+	// Official Forcepoint FSM endpoint: GET /policy/rules/severity-action
+	var rulesResp fpSeverityActionResp
+	err := c.getJSON(ctx, client, baseURL+"/policy/rules/severity-action", token, &rulesResp)
+	if err == nil && rulesResp.Rules != nil {
+		var blocking, total int
+		for _, r := range rulesResp.Rules {
+			if r.Enabled != nil && !*r.Enabled {
+				continue
+			}
+			total++
+			act := strings.ToLower(strings.TrimSpace(r.Action))
+			if strings.Contains(act, "block") || strings.Contains(act, "quarantine") || strings.Contains(act, "drop") {
+				blocking++
+			}
+		}
+		return blocking, total, nil
+	} else if err != nil && !isHTTPNotFound(err) {
+		return 0, 0, err
+	}
+
+	// Fallback: summary proxy GET /policies/summary
+	var polResp fpPoliciesSummaryResp
+	if err := c.getJSON(ctx, client, baseURL+"/policies/summary", token, &polResp); err != nil {
+		return 0, 0, err
+	}
+	return polResp.BlockingMode, polResp.BlockingMode + polResp.AuditOnlyMode, nil
 }
 
 func (c *ForcepointConnector) getJSON(ctx context.Context, client *http.Client, endpoint, token string, out any) error {
@@ -140,7 +305,7 @@ func (c *ForcepointConnector) getJSON(ctx context.Context, client *http.Client, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, endpoint)
+		return &errHTTPStatus{StatusCode: resp.StatusCode, Endpoint: endpoint}
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(out)
 }

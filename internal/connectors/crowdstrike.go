@@ -46,7 +46,7 @@ type csOAuthResp struct {
 type csPaginationResp struct {
 	Meta struct {
 		Pagination struct {
-			Total int `json:"total"`
+			Total *int `json:"total"`
 		} `json:"pagination"`
 	} `json:"meta"`
 }
@@ -88,15 +88,22 @@ func (c *CrowdStrikeConnector) Collect(ctx context.Context, tenantID, collectorV
 		baseURL = "https://api.crowdstrike.com"
 	}
 
-	token, err := c.getOAuthToken(ctx, httpClient, baseURL)
+	token, clientID, clientSecret, err := c.getOAuthToken(ctx, httpClient, baseURL)
 	if err != nil {
 		return nil, fmt.Errorf("crowdstrike_falcon oauth2 failed: %w", err)
 	}
+	defer c.revokeOAuthToken(context.Background(), httpClient, baseURL, token, clientID, clientSecret)
 
 	// 1. Total enrolled hosts (limit=1 -> reads pagination.total only, zero host PII)
 	totalHosts, err := c.queryDeviceTotal(ctx, httpClient, baseURL, token, "")
 	if err != nil {
 		return nil, fmt.Errorf("crowdstrike_falcon total hosts query: %w", err)
+	}
+	if totalHosts <= 0 {
+		return schema.NewFailureEnvelope(
+			tenantID, collectorVersion, c.Name(), c.domain,
+			schema.OutcomeInvalid, schema.HealthUnknown, "zero_enrolled_hosts_reported",
+		), nil
 	}
 
 	// 2. Active hosts seen in the last 7 days
@@ -105,34 +112,42 @@ func (c *CrowdStrikeConnector) Collect(ctx context.Context, tenantID, collectorV
 	if err != nil {
 		return nil, fmt.Errorf("crowdstrike_falcon active 7d query: %w", err)
 	}
+	if active7d > totalHosts {
+		active7d = totalHosts
+	}
 
 	// 3. Healthy sensors (not in Reduced Functionality Mode)
 	rfmFreeHosts, err := c.queryDeviceTotal(ctx, httpClient, baseURL, token, "reduced_functionality_mode:'no'")
 	if err != nil {
 		return nil, fmt.Errorf("crowdstrike_falcon rfm query: %w", err)
 	}
+	if rfmFreeHosts > totalHosts {
+		rfmFreeHosts = totalHosts
+	}
 
 	// 4. Prevention policies enforced vs. detect-only
-	enforcedPct, err := c.queryPreventionEnforcementPct(ctx, httpClient, baseURL, token)
+	enforcedPct, activePolicies, err := c.queryPreventionEnforcementPct(ctx, httpClient, baseURL, token)
 	if err != nil {
 		return nil, fmt.Errorf("crowdstrike_falcon prevention policies query: %w", err)
 	}
-
-	// Aggregate strictly in RAM
-	var sensorsHealthyPct float64 = 100.0
-	var rfmFreePct float64 = 100.0
-	if totalHosts > 0 {
-		sensorsHealthyPct = clampPct(float64(active7d) / float64(totalHosts) * 100.0)
-		rfmFreePct = clampPct(float64(rfmFreeHosts) / float64(totalHosts) * 100.0)
+	if activePolicies == 0 {
+		return schema.NewFailureEnvelope(
+			tenantID, collectorVersion, c.Name(), c.domain,
+			schema.OutcomeInvalid, schema.HealthUnknown, "no_active_prevention_policies_reported",
+		), nil
 	}
 
-	var licenseUtilPct float64 = 0.0
+	// Aggregate strictly in RAM
+	sensorsHealthyPct := clampPct(float64(active7d) / float64(totalHosts) * 100.0)
+	rfmFreePct := clampPct(float64(rfmFreeHosts) / float64(totalHosts) * 100.0)
+
+	var licenseUtilPct float64
 	if c.cfg.LicensedQty > 0 {
 		licenseUtilPct = clampPct(float64(active7d) / float64(c.cfg.LicensedQty) * 100.0)
 	}
 
 	status := schema.HealthHealthy
-	if totalHosts == 0 {
+	if active7d == 0 {
 		status = schema.HealthOffline
 	} else if enforcedPct < 80.0 || sensorsHealthyPct < 85.0 || rfmFreePct < 90.0 {
 		status = schema.HealthDegraded
@@ -151,11 +166,11 @@ func (c *CrowdStrikeConnector) Collect(ctx context.Context, tenantID, collectorV
 	return schema.NewEnvelope(tenantID, collectorVersion, c.Name(), c.domain, status, metrics), nil
 }
 
-func (c *CrowdStrikeConnector) getOAuthToken(ctx context.Context, client *http.Client, baseURL string) (string, error) {
+func (c *CrowdStrikeConnector) getOAuthToken(ctx context.Context, client *http.Client, baseURL string) (string, string, string, error) {
 	clientID := strings.TrimSpace(os.Getenv(c.cfg.ClientIDEnv))
 	clientSecret := strings.TrimSpace(os.Getenv(c.cfg.SecretEnv))
 	if clientID == "" || clientSecret == "" {
-		return "", fmt.Errorf("missing local env vars %s and/or %s", c.cfg.ClientIDEnv, c.cfg.SecretEnv)
+		return "", "", "", fmt.Errorf("missing local env vars %s and/or %s", c.cfg.ClientIDEnv, c.cfg.SecretEnv)
 	}
 
 	form := url.Values{}
@@ -164,27 +179,42 @@ func (c *CrowdStrikeConnector) getOAuthToken(ctx context.Context, client *http.C
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/oauth2/token", strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("oauth2/token returned HTTP %d", resp.StatusCode)
+		return "", "", "", fmt.Errorf("oauth2/token returned HTTP %d", resp.StatusCode)
 	}
 	var out csOAuthResp
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 32768)).Decode(&out); err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	if out.AccessToken == "" {
-		return "", fmt.Errorf("empty access_token in oauth2 response")
+		return "", "", "", fmt.Errorf("empty access_token in oauth2 response")
 	}
-	return out.AccessToken, nil
+	return out.AccessToken, clientID, clientSecret, nil
+}
+
+func (c *CrowdStrikeConnector) revokeOAuthToken(ctx context.Context, client *http.Client, baseURL, token, clientID, clientSecret string) {
+	form := url.Values{}
+	form.Set("token", token)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/oauth2/revoke", strings.NewReader(form.Encode()))
+	if err != nil {
+		return
+	}
+	req.SetBasicAuth(clientID, clientSecret)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := client.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
 }
 
 func (c *CrowdStrikeConnector) queryDeviceTotal(ctx context.Context, client *http.Client, baseURL, token, fqlFilter string) (int, error) {
@@ -211,29 +241,38 @@ func (c *CrowdStrikeConnector) queryDeviceTotal(ctx context.Context, client *htt
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
 		return 0, err
 	}
-	return out.Meta.Pagination.Total, nil
+	if out.Meta.Pagination.Total == nil {
+		return 0, fmt.Errorf("missing meta.pagination.total from %s", endpoint)
+	}
+	if *out.Meta.Pagination.Total < 0 {
+		return 0, nil
+	}
+	return *out.Meta.Pagination.Total, nil
 }
 
-func (c *CrowdStrikeConnector) queryPreventionEnforcementPct(ctx context.Context, client *http.Client, baseURL, token string) (float64, error) {
+func (c *CrowdStrikeConnector) queryPreventionEnforcementPct(ctx context.Context, client *http.Client, baseURL, token string) (float64, int, error) {
 	endpoint := baseURL + "/policy/combined/prevention/v1?limit=100"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, fmt.Errorf("HTTP %d from %s", resp.StatusCode, endpoint)
+		return 0, 0, fmt.Errorf("HTTP %d from %s", resp.StatusCode, endpoint)
 	}
 	var out csPreventionPoliciesResp
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
-		return 0, err
+		return 0, 0, err
+	}
+	if out.Resources == nil {
+		return 0, 0, fmt.Errorf("missing resources array from %s", endpoint)
 	}
 
 	var activePolicies, enforcingPolicies int
@@ -247,9 +286,9 @@ func (c *CrowdStrikeConnector) queryPreventionEnforcementPct(ctx context.Context
 		}
 	}
 	if activePolicies == 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
-	return clampPct(float64(enforcingPolicies) / float64(activePolicies) * 100.0), nil
+	return clampPct(float64(enforcingPolicies) / float64(activePolicies) * 100.0), activePolicies, nil
 }
 
 func policyHasPreventionEnabled(groups []struct {

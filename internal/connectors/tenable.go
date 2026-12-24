@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/staturix/staturix-collector/internal/config"
@@ -32,13 +33,13 @@ func (c *TenableConnector) Domain() string { return c.domain }
 
 type tenableSCScannersResp struct {
 	Response []struct {
-		Status string `json:"status"`
+		Status json.RawMessage `json:"status"`
 	} `json:"response"`
 }
 
 type tenableSCReposResp struct {
 	Response []struct {
-		IPCount string `json:"ipCount"`
+		IPCount json.RawMessage `json:"ipCount"`
 	} `json:"response"`
 }
 
@@ -51,7 +52,7 @@ type tenableSCScanResultsResp struct {
 }
 
 type tenableIOAssetsResp struct {
-	Total int `json:"total"`
+	Total *int `json:"total"`
 }
 
 type tenableIOScannersResp struct {
@@ -98,12 +99,40 @@ func (c *TenableConnector) Collect(ctx context.Context, tenantID, collectorVersi
 	return c.collectTenableSC(ctx, httpClient, baseURL, accessKey, secretKey, tenantID, collectorVersion)
 }
 
+func parseFlexibleInt(raw json.RawMessage) int {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0
+	}
+	trimmed = strings.Trim(trimmed, `"`)
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+func isTenableSCScannerWorking(raw json.RawMessage) bool {
+	s := strings.Trim(strings.TrimSpace(string(raw)), `"`)
+	if strings.EqualFold(s, "working") || strings.EqualFold(s, "on") {
+		return true
+	}
+	if n, err := strconv.Atoi(s); err == nil && n > 0 {
+		// Tenable.sc status bitmask: bit 0 (1) indicates Working
+		return (n & 1) == 1
+	}
+	return false
+}
+
 func (c *TenableConnector) collectTenableSC(ctx context.Context, client *http.Client, baseURL, accessKey, secretKey, tenantID, version string) (*schema.TelemetryEnvelope, error) {
 	authHeader := fmt.Sprintf("accesskey=%s; secretkey=%s;", accessKey, secretKey)
 
 	var scResp tenableSCScannersResp
 	if err := c.getJSON(ctx, client, baseURL+"/scanner?fields=status", "x-apikey", authHeader, &scResp); err != nil {
 		return nil, fmt.Errorf("tenable.sc scanners query: %w", err)
+	}
+	if scResp.Response == nil {
+		return nil, fmt.Errorf("tenable.sc scanners query: missing required 'response' array")
 	}
 
 	var repoResp tenableSCReposResp
@@ -116,23 +145,25 @@ func (c *TenableConnector) collectTenableSC(ctx context.Context, client *http.Cl
 		return nil, fmt.Errorf("tenable.sc scanResult query: %w", err)
 	}
 
-	var scTotal, scUp int
+	scTotal := len(scResp.Response)
+	if scTotal == 0 {
+		return schema.NewFailureEnvelope(
+			tenantID, version, c.Name(), c.domain,
+			schema.OutcomeInvalid, schema.HealthUnknown, "no_scanners_reported",
+		), nil
+	}
+
+	var scUp int
 	for _, s := range scResp.Response {
-		scTotal++
-		if s.Status == "1" || strings.EqualFold(s.Status, "working") || strings.EqualFold(s.Status, "on") {
+		if isTenableSCScannerWorking(s.Status) {
 			scUp++
 		}
 	}
-	scannersOnlinePct := 100.0
-	if scTotal > 0 {
-		scannersOnlinePct = clampPct(float64(scUp) / float64(scTotal) * 100.0)
-	}
+	scannersOnlinePct := clampPct(float64(scUp) / float64(scTotal) * 100.0)
 
 	var totalAssets int
 	for _, r := range repoResp.Response {
-		var n int
-		_, _ = fmt.Sscanf(r.IPCount, "%d", &n)
-		totalAssets += n
+		totalAssets += parseFlexibleInt(r.IPCount)
 	}
 
 	var scansTotal, scansCompleted int
@@ -142,7 +173,7 @@ func (c *TenableConnector) collectTenableSC(ctx context.Context, client *http.Cl
 			scansCompleted++
 		}
 	}
-	scanCompletionPct := 100.0
+	var scanCompletionPct float64
 	if scansTotal > 0 {
 		scanCompletionPct = clampPct(float64(scansCompleted) / float64(scansTotal) * 100.0)
 	}
@@ -153,9 +184,9 @@ func (c *TenableConnector) collectTenableSC(ctx context.Context, client *http.Cl
 	}
 
 	status := schema.HealthHealthy
-	if scTotal > 0 && scUp == 0 {
+	if scUp == 0 {
 		status = schema.HealthOffline
-	} else if scannersOnlinePct < 100.0 || scanCompletionPct < 85.0 {
+	} else if scannersOnlinePct < 100.0 || scansTotal == 0 || scanCompletionPct < 85.0 {
 		status = schema.HealthDegraded
 	}
 
@@ -172,42 +203,61 @@ func (c *TenableConnector) collectTenableSC(ctx context.Context, client *http.Cl
 func (c *TenableConnector) collectTenableIO(ctx context.Context, client *http.Client, baseURL, accessKey, secretKey, tenantID, version string) (*schema.TelemetryEnvelope, error) {
 	authHeader := fmt.Sprintf("accessKey=%s; secretKey=%s", accessKey, secretKey)
 
+	// Prefer /workbenches/assets?date_range=30 (aligned with 30-day exposure window); fallback to /assets on 404.
 	var assetsResp tenableIOAssetsResp
-	if err := c.getJSON(ctx, client, baseURL+"/assets?limit=1", "X-ApiKeys", authHeader, &assetsResp); err != nil {
+	err := c.getJSON(ctx, client, baseURL+"/workbenches/assets?date_range=30", "X-ApiKeys", authHeader, &assetsResp)
+	if err != nil && isHTTPNotFound(err) {
+		err = c.getJSON(ctx, client, baseURL+"/assets", "X-ApiKeys", authHeader, &assetsResp)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("tenable.io assets query: %w", err)
+	}
+	if assetsResp.Total == nil {
+		return nil, fmt.Errorf("tenable.io assets query: missing required 'total' field")
 	}
 
 	var scResp tenableIOScannersResp
 	if err := c.getJSON(ctx, client, baseURL+"/scanners", "X-ApiKeys", authHeader, &scResp); err != nil {
 		return nil, fmt.Errorf("tenable.io scanners query: %w", err)
 	}
+	if scResp.Scanners == nil {
+		return nil, fmt.Errorf("tenable.io scanners query: missing required 'scanners' array")
+	}
 
-	var scTotal, scUp int
+	scTotal := len(scResp.Scanners)
+	if scTotal == 0 {
+		return schema.NewFailureEnvelope(
+			tenantID, version, c.Name(), c.domain,
+			schema.OutcomeInvalid, schema.HealthUnknown, "no_scanners_reported",
+		), nil
+	}
+
+	var scUp int
 	for _, s := range scResp.Scanners {
-		scTotal++
 		if strings.EqualFold(s.Status, "on") {
 			scUp++
 		}
 	}
-	scannersOnlinePct := 100.0
-	if scTotal > 0 {
-		scannersOnlinePct = clampPct(float64(scUp) / float64(scTotal) * 100.0)
-	}
+	scannersOnlinePct := clampPct(float64(scUp) / float64(scTotal) * 100.0)
 
+	totalAssets := *assetsResp.Total
+	if totalAssets < 0 {
+		totalAssets = 0
+	}
 	var licenseUtilPct float64
 	if c.cfg.LicensedQty > 0 {
-		licenseUtilPct = clampPct(float64(assetsResp.Total) / float64(c.cfg.LicensedQty) * 100.0)
+		licenseUtilPct = clampPct(float64(totalAssets) / float64(c.cfg.LicensedQty) * 100.0)
 	}
 
 	status := schema.HealthHealthy
-	if scTotal > 0 && scUp == 0 {
+	if scUp == 0 {
 		status = schema.HealthOffline
 	} else if scannersOnlinePct < 100.0 {
 		status = schema.HealthDegraded
 	}
 
 	metrics := map[string]float64{
-		"assets_scanned_30d":    float64(assetsResp.Total),
+		"assets_scanned_30d":    float64(totalAssets),
 		"assets_licensed":       float64(c.cfg.LicensedQty),
 		"licenses_utilized_pct": licenseUtilPct,
 		"scanners_online_pct":   scannersOnlinePct,
@@ -228,7 +278,7 @@ func (c *TenableConnector) getJSON(ctx context.Context, client *http.Client, end
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, endpoint)
+		return &errHTTPStatus{StatusCode: resp.StatusCode, Endpoint: endpoint}
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
 }
