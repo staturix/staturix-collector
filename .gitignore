@@ -1,0 +1,13 @@
+*.env
+secrets.env
+*.key
+*.pem
+*.crt
+*.csr
+*.srl
+certs/
+exports/
+spool/
+logs/
+*.jsonl
+.DS_Store

@@ -1,0 +1,58 @@
+{
+  "tenant_id": "tnt_savannah_bank_ke",
+  "poll_interval_minutes": 240,
+  "paused": false,
+  "kill_switch_file": "/etc/staturix-collector/PAUSE_SYNC",
+  "audit_log_path": "./logs/outbound.jsonl",
+  "export_dir": "./exports",
+  "mtls": {
+    "ingest_url": "https://YOUR-GATEWAY.onrender.com/v1/telemetry",
+    "bearer_token_env": "STATURIX_DEMO_INGEST_TOKEN",
+    "timeout_seconds": 30
+  },
+  "connectors": {
+    "cyberark_pvwa": {
+      "enabled": true,
+      "ingestion_mode": "edge_collector",
+      "base_url": "https://pvwa.internal.bank.local/PasswordVault/API",
+      "auth_type": "CyberArk",
+      "api_key_env": "STATURIX_CYBERARK_TOKEN",
+      "username_env": "STATURIX_CYBERARK_USER",
+      "password_env": "STATURIX_CYBERARK_PASS",
+      "licensed_qty": 500
+    },
+    "imperva_waf_dam": {
+      "enabled": true,
+      "ingestion_mode": "edge_collector",
+      "base_url": "https://mx.internal.bank.local:8083/SecureSphere/api/v1",
+      "api_key_env": "STATURIX_IMPERVA_TOKEN",
+      "username_env": "STATURIX_IMPERVA_USER",
+      "password_env": "STATURIX_IMPERVA_PASS",
+      "licensed_qty": 55
+    },
+    "tenable_exposure": {
+      "enabled": false,
+      "ingestion_mode": "edge_collector",
+      "base_url": "https://tenable.internal.bank.local/rest",
+      "access_key_env": "STATURIX_TENABLE_ACCESS_KEY",
+      "secret_key_env": "STATURIX_TENABLE_SECRET_KEY",
+      "licensed_qty": 4200
+    },
+    "forcepoint_dlp": {
+      "enabled": false,
+      "ingestion_mode": "edge_collector",
+      "base_url": "https://fsm.internal.bank.local:9443/dlp/rest/v1",
+      "api_key_env": "STATURIX_FORCEPOINT_TOKEN",
+      "licensed_qty": 4200
+    },
+    "crowdstrike_falcon": {
+      "enabled": false,
+      "ingestion_mode": "cloud_pull",
+      "base_url": "https://api.crowdstrike.com",
+      "client_id_env": "STATURIX_CS_CLIENT_ID",
+      "secret_env": "STATURIX_CS_CLIENT_SECRET",
+      "licensed_qty": 4200
+    }
+  },
+  "spool_dir": "./spool"
+}

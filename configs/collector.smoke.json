@@ -1,0 +1,33 @@
+{
+  "tenant_id": "tnt_savannah_bank_ke",
+  "poll_interval_minutes": 240,
+  "paused": false,
+  "kill_switch_file": "/tmp/PAUSE_SYNC",
+  "audit_log_path": "./logs/outbound.jsonl",
+  "spool_dir": "./spool",
+  "export_dir": "./exports",
+  "mtls": {
+    "ingest_url": "https://localhost:8443/v1/telemetry",
+    "config_url": "https://localhost:8443/v1/config",
+    "client_cert_path": "./certs/client.crt",
+    "client_key_path": "./certs/client.key",
+    "ca_cert_path": "./certs/staturix-ca.crt",
+    "timeout_seconds": 15
+  },
+  "connectors": {
+    "cyberark_pvwa": {
+      "enabled": true,
+      "ingestion_mode": "edge_collector",
+      "base_url": "https://pvwa.internal.bank.local/PasswordVault/API",
+      "api_key_env": "STATURIX_CYBERARK_TOKEN",
+      "licensed_qty": 500
+    },
+    "imperva_waf_dam": {
+      "enabled": true,
+      "ingestion_mode": "edge_collector",
+      "base_url": "https://mx.internal.bank.local:8083/SecureSphere/api/v1",
+      "api_key_env": "STATURIX_IMPERVA_TOKEN",
+      "licensed_qty": 55
+    }
+  }
+}

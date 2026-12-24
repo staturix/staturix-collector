@@ -1,0 +1,75 @@
+package connectors
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/staturix/staturix-collector/internal/config"
+	"github.com/staturix/staturix-collector/internal/schema"
+)
+
+func TestCrowdStrikeLiveRESTCollect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/oauth2/token" {
+			_, _ = w.Write([]byte(`{"access_token": "cs-bearer-xyz", "token_type": "bearer", "expires_in": 1800}`))
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer cs-bearer-xyz" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.URL.Path == "/devices/queries/devices-scroll/v1" && strings.Contains(r.URL.RawQuery, "last_seen"):
+			_, _ = w.Write([]byte(`{"meta": {"pagination": {"total": 3990}}}`))
+		case r.URL.Path == "/devices/queries/devices-scroll/v1" && strings.Contains(r.URL.RawQuery, "reduced_functionality_mode"):
+			_, _ = w.Write([]byte(`{"meta": {"pagination": {"total": 3960}}}`))
+		case r.URL.Path == "/devices/queries/devices-scroll/v1":
+			_, _ = w.Write([]byte(`{"meta": {"pagination": {"total": 4000}}}`))
+		case r.URL.Path == "/policy/combined/prevention/v1":
+			_, _ = w.Write([]byte(`{
+				"resources": [
+					{"enabled": true, "prevention_settings": [{"settings": [{"value": {"prevention": "MODERATE"}}]}]},
+					{"enabled": true, "prevention_settings": [{"settings": [{"value": {"prevention": "DISABLED"}}]}]}
+				]
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_CS_ID", "client-id")
+	t.Setenv("TEST_CS_SECRET", "client-secret")
+
+	conn := NewCrowdStrikeConnector("Endpoint / XDR", config.ConnectorConfig{
+		Enabled:       true,
+		IngestionMode: config.ModeCloudPull,
+		BaseURL:       srv.URL,
+		ClientIDEnv:   "TEST_CS_ID",
+		SecretEnv:     "TEST_CS_SECRET",
+		LicensedQty:   4200,
+	})
+	conn.client = srv.Client()
+
+	env, err := conn.Collect(context.Background(), "tnt_savannah_bank_ke", "1.0.2", false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := env.Validate(); err != nil {
+		t.Fatalf("zero-PII validation failed: %v", err)
+	}
+	// 1 of 2 policies enforcing => 50% => DEGRADED
+	if env.HealthStatus != schema.HealthDegraded {
+		t.Fatalf("expected DEGRADED due to 50%% policy enforcement, got %s", env.HealthStatus)
+	}
+	if env.Metrics["hosts_active_7d"] != 3990 {
+		t.Fatalf("expected 3990 active hosts, got %v", env.Metrics["hosts_active_7d"])
+	}
+	if env.Metrics["prevention_policies_enforced_pct"] != 50.0 {
+		t.Fatalf("expected 50.0%% prevention enforcement, got %v", env.Metrics["prevention_policies_enforced_pct"])
+	}
+}

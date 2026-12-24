@@ -1,0 +1,162 @@
+name: Staturix Collector CI, Distroless Build, SBOM & Cosign
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write      # Attach signed static binaries & SBOM to GitHub Releases on v* tags
+  packages: write      # Push distroless image to ghcr.io
+  id-token: write      # Keyless Cosign OIDC signing & attestation (Sigstore)
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  test-and-vet:
+    name: Go Test, Race Detector & Zero-PII Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.22
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit & httptest suites (Wave 1 OEMs + Control Plane + Scoring)
+        run: go test -v -race ./...
+
+      - name: Verify zero-egress mock dry-run
+        run: |
+          go run ./cmd/staturix-collector \
+            --config configs/collector.example.json \
+            --mock --dry-run > dry_run_sample.json
+          grep -q '"pii_fields_included": 0' dry_run_sample.json
+          grep -q '"raw_events_included": 0' dry_run_sample.json
+
+  build-sign-and-sbom:
+    name: Distroless Image, SBOM (SPDX) & Keyless Cosign
+    needs: test-and-vet
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata (tags & labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build & push hardened distroless image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Install Syft (SBOM generator)
+        uses: anchore/sbom-action/download-syft@v0
+
+      - name: Generate SPDX JSON SBOM
+        run: |
+          syft dir:. -o spdx-json=staturix-collector-source.spdx.json
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            syft "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}" \
+              -o spdx-json=staturix-collector-image.spdx.json
+          fi
+
+      - name: Upload SBOM artifact for CAB audit packs
+        uses: actions/upload-artifact@v4
+        with:
+          name: staturix-collector-sbom
+          path: "*.spdx.json"
+          retention-days: 90
+
+      - name: Install Cosign (Sigstore)
+        if: github.event_name != 'pull_request'
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign container image & attach SBOM attestation (Keyless OIDC)
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE_DIGEST: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE_DIGEST"
+          cosign attest --yes \
+            --predicate staturix-collector-image.spdx.json \
+            --type spdxjson \
+            "$IMAGE_DIGEST"
+
+  release-static-binaries:
+    name: Build & Publish Signed Linux systemd Binaries (v* tags)
+    needs: build-sign-and-sbom
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.22
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Download SBOM artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: staturix-collector-sbom
+          path: ./dist
+
+      - name: Cross-compile static Linux binaries (amd64 & arm64)
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" \
+            -o dist/staturix-collector-linux-amd64 ./cmd/staturix-collector
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" \
+            -o dist/staturix-collector-linux-arm64 ./cmd/staturix-collector
+          cp deploy/staturix-collector.service dist/
+          (cd dist && sha256sum staturix-collector-linux-* > SHA256SUMS.txt)
+
+      - name: Publish GitHub Release with Binaries, SHA256SUMS & SBOM
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/staturix-collector-linux-amd64
+            dist/staturix-collector-linux-arm64
+            dist/staturix-collector.service
+            dist/SHA256SUMS.txt
+            dist/*.spdx.json

@@ -1,0 +1,25 @@
+[Unit]
+Description=Staturix Edge Collector (Zero-Inbound Security Posture Aggregator)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=staturix-collector
+Group=staturix-collector
+EnvironmentFile=-/etc/staturix-collector/secrets.env
+ExecStart=/usr/local/bin/staturix-collector --config /etc/staturix-collector/collector.json --once=false
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+StateDirectory=staturix-collector
+LogsDirectory=staturix-collector
+ReadWritePaths=/var/log/staturix-collector /var/lib/staturix-collector
+MemoryMax=256M
+CPUQuota=50%
+
+[Install]
+WantedBy=multi-user.target

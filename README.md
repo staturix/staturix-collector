@@ -1,0 +1,29 @@
+# Staturix Edge Collector (`staturix-collector`) — v1.3.0-pilot-hardened
+
+Lightweight, zero-inbound, zero-PII security posture collector built in pure Go (zero external runtime dependencies).
+
+## All 5 Wave 1 Strategic OEM Connectors Live
+1. **CyberArk PVWA** (`internal/connectors/cyberark.go`) — Edge Collector / Cloud Pull
+2. **Imperva WAF / DAM** (`internal/connectors/imperva.go`) — SecureSphere MX On-Prem (`edge_collector`)
+3. **Tenable Exposure** (`internal/connectors/tenable.go`) — Dual-mode: Tenable.sc (`edge_collector`) & Tenable.io (`cloud_pull`)
+4. **Forcepoint DLP** (`internal/connectors/forcepoint.go`) — FSM On-Prem (`edge_collector`)
+5. **CrowdStrike Falcon** (`internal/connectors/crowdstrike.go`) — Falcon Cloud API (`cloud_pull`)
+
+## Outbound Control Plane Heartbeat (Zero Inbound Ports)
+On every scheduled heartbeat (skipped in `--dry-run` and `--export-only` modes), `staturix-collector` polls `GET /v1/config?tenant_id=...` over the same TLS 1.3 mTLS channel to honor:
+- **Remote Pause Sync** toggled from the Staturix Portal (local `PAUSE_SYNC` kill switch always retains highest precedence).
+- **Dynamic Poll Interval Updates** (bounded to `1–1440` minutes, automatically resetting the active ticker).
+- **Non-Secret Connector Overrides** (`enabled` and `licensed_qty` only—credentials and internal URLs remain strictly local).
+
+## Verification
+
+```bash
+# Run all 5 live-REST httptest suites, control-plane mTLS tests & 4-pillar scoring tests
+go test -v ./...
+
+# Dry-run mock demo for CAB / Board
+go run ./cmd/staturix-collector --config configs/collector.example.json --mock --dry-run
+
+# Guided CLI setup wizard
+go run ./cmd/staturix-collector --setup --config configs/collector.local.json
+```
