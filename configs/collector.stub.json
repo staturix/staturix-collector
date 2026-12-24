@@ -3,21 +3,20 @@
   "poll_interval_minutes": 240,
   "paused": false,
   "kill_switch_file": "/tmp/PAUSE_SYNC",
-  "audit_log_path": "./logs/outbound.jsonl",
+  "audit_log_path": "./logs/outbound-stub.jsonl",
+  "spool_dir": "./spool-stub",
   "export_dir": "./exports",
   "mtls": {
-    "ingest_url": "http://host.docker.internal:8443/v1/telemetry",
-    "config_url": "http://host.docker.internal:8443/v1/config",
-    "client_cert_path": "./certs/client.crt",
-    "client_key_path": "./certs/client.key",
-    "ca_cert_path": "./certs/staturix-ca.crt",
-    "timeout_seconds": 15
+    "ingest_url": "https://staturix-ingest-staging.fly.dev/v1/telemetry",
+    "config_url": "https://staturix-ingest-staging.fly.dev/v1/config",
+    "bearer_token_env": "STATURIX_STAGING_INGEST_TOKEN",
+    "timeout_seconds": 20
   },
   "connectors": {
     "cyberark_pvwa": {
       "enabled": true,
       "ingestion_mode": "edge_collector",
-      "base_url": "http://host.docker.internal:9090/PasswordVault/API",
+      "base_url": "http://127.0.0.1:9090/PasswordVault/API",
       "auth_type": "CyberArk",
       "username_env": "STATURIX_CYBERARK_USER",
       "password_env": "STATURIX_CYBERARK_PASS",
@@ -26,9 +25,34 @@
     "imperva_waf_dam": {
       "enabled": true,
       "ingestion_mode": "edge_collector",
-      "base_url": "http://host.docker.internal:9090/SecureSphere/api/v1",
-      "api_key_env": "STATURIX_IMPERVA_TOKEN",
+      "base_url": "http://127.0.0.1:9090/SecureSphere/api/v1",
+      "username_env": "STATURIX_IMPERVA_USER",
+      "password_env": "STATURIX_IMPERVA_PASS",
       "licensed_qty": 55
+    },
+    "crowdstrike_falcon": {
+      "enabled": true,
+      "ingestion_mode": "cloud_pull",
+      "base_url": "http://127.0.0.1:9090/crowdstrike",
+      "client_id_env": "STATURIX_CROWDSTRIKE_CLIENT_ID",
+      "secret_env": "STATURIX_CROWDSTRIKE_SECRET",
+      "licensed_qty": 4200
+    },
+    "tenable_exposure": {
+      "enabled": true,
+      "ingestion_mode": "edge_collector",
+      "base_url": "http://127.0.0.1:9090/tenable-sc/rest",
+      "access_key_env": "STATURIX_TENABLE_ACCESS_KEY",
+      "secret_key_env": "STATURIX_TENABLE_SECRET_KEY",
+      "licensed_qty": 4200
+    },
+    "forcepoint_dlp": {
+      "enabled": true,
+      "ingestion_mode": "edge_collector",
+      "base_url": "http://127.0.0.1:9090/forcepoint/dlp/rest/v1",
+      "username_env": "STATURIX_FORCEPOINT_USER",
+      "password_env": "STATURIX_FORCEPOINT_PASS",
+      "licensed_qty": 4200
     }
   }
 }

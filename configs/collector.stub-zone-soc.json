@@ -1,0 +1,41 @@
+{
+  "tenant_id": "tnt_savannah_bank_ke",
+  "poll_interval_minutes": 240,
+  "paused": false,
+  "kill_switch_file": "/tmp/PAUSE_SYNC_SOC",
+  "audit_log_path": "./logs/outbound-zone-soc.jsonl",
+  "spool_dir": "./spool-zone-soc",
+  "export_dir": "./exports",
+  "mtls": {
+    "ingest_url": "https://staturix-ingest-staging.fly.dev/v1/telemetry",
+    "config_url": "https://staturix-ingest-staging.fly.dev/v1/config",
+    "bearer_token_env": "STATURIX_STAGING_INGEST_TOKEN",
+    "timeout_seconds": 20
+  },
+  "connectors": {
+    "crowdstrike_falcon": {
+      "enabled": true,
+      "ingestion_mode": "cloud_pull",
+      "base_url": "http://127.0.0.1:9090/crowdstrike",
+      "client_id_env": "STATURIX_CROWDSTRIKE_CLIENT_ID",
+      "secret_env": "STATURIX_CROWDSTRIKE_SECRET",
+      "licensed_qty": 4200
+    },
+    "tenable_exposure": {
+      "enabled": true,
+      "ingestion_mode": "edge_collector",
+      "base_url": "http://127.0.0.1:9090/tenable-sc/rest",
+      "access_key_env": "STATURIX_TENABLE_ACCESS_KEY",
+      "secret_key_env": "STATURIX_TENABLE_SECRET_KEY",
+      "licensed_qty": 4200
+    },
+    "forcepoint_dlp": {
+      "enabled": true,
+      "ingestion_mode": "edge_collector",
+      "base_url": "http://127.0.0.1:9090/forcepoint/dlp/rest/v1",
+      "username_env": "STATURIX_FORCEPOINT_USER",
+      "password_env": "STATURIX_FORCEPOINT_PASS",
+      "licensed_qty": 4200
+    }
+  }
+}

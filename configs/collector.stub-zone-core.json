@@ -1,0 +1,34 @@
+{
+  "tenant_id": "tnt_savannah_bank_ke",
+  "poll_interval_minutes": 240,
+  "paused": false,
+  "kill_switch_file": "/tmp/PAUSE_SYNC_CORE",
+  "audit_log_path": "./logs/outbound-zone-core.jsonl",
+  "spool_dir": "./spool-zone-core",
+  "export_dir": "./exports",
+  "mtls": {
+    "ingest_url": "https://staturix-ingest-staging.fly.dev/v1/telemetry",
+    "config_url": "https://staturix-ingest-staging.fly.dev/v1/config",
+    "bearer_token_env": "STATURIX_STAGING_INGEST_TOKEN",
+    "timeout_seconds": 20
+  },
+  "connectors": {
+    "cyberark_pvwa": {
+      "enabled": true,
+      "ingestion_mode": "edge_collector",
+      "base_url": "http://127.0.0.1:9090/PasswordVault/API",
+      "auth_type": "CyberArk",
+      "username_env": "STATURIX_CYBERARK_USER",
+      "password_env": "STATURIX_CYBERARK_PASS",
+      "licensed_qty": 500
+    },
+    "imperva_waf_dam": {
+      "enabled": true,
+      "ingestion_mode": "edge_collector",
+      "base_url": "http://127.0.0.1:9090/SecureSphere/api/v1",
+      "username_env": "STATURIX_IMPERVA_USER",
+      "password_env": "STATURIX_IMPERVA_PASS",
+      "licensed_qty": 55
+    }
+  }
+}
