@@ -63,3 +63,41 @@ func TestCyberArkEmptyJSONReturnsError(t *testing.T) {
 		t.Fatal("expected error for empty JSON missing required count field, got nil")
 	}
 }
+
+func TestCyberArkMissingComponentCountsDoesNotDefaultHealthy(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Safes":
+			_, _ = w.Write([]byte(`{"count":10}`))
+		case "/Accounts":
+			if r.URL.Query().Get("savedFilter") == "PolicyFailures" {
+				_, _ = w.Write([]byte(`{"count":0}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"count":100}`))
+		case "/ComponentsMonitoringSummary":
+			// Missing ConnectedComponentCount / ComponentTotalCount / IsLoggedOn
+			_, _ = w.Write([]byte(`{"Components":[{"ComponentID":"SessionManagement"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_CYBERARK_TOKEN", "dummy-token")
+	c := NewCyberArkConnector("Identity (PAM)", config.ConnectorConfig{
+		Enabled:     true,
+		BaseURL:     srv.URL,
+		APIKeyEnv:   "TEST_CYBERARK_TOKEN",
+		LicensedQty: 200,
+	})
+	c.client = srv.Client()
+
+	env, err := c.Collect(context.Background(), "tnt_test", "1.3.0", false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if env.Outcome != schema.OutcomeInvalid || env.HealthStatus != schema.HealthUnknown {
+		t.Fatalf("expected INVALID/UNKNOWN when component counts missing, got %s/%s", env.Outcome, env.HealthStatus)
+	}
+}

@@ -15,10 +15,11 @@ import (
 	"github.com/staturix/staturix-collector/internal/schema"
 )
 
-// CyberArkConnector queries CyberArk PVWA (Self-Hosted or Privilege Cloud) using strictly
-// read-only metadata and component health REST endpoints.
+// CyberArkConnector queries CyberArk PAM (Self-Hosted PVWA or Privilege Cloud Standard / ISPSS)
+// using strictly read-only count and system-summary REST endpoints.
 //
-// Strictly NEVER accesses /Accounts/{id}/Password/Retrieve or any credential checkout endpoint.
+// Strictly NEVER accesses /Accounts/{id}/Password/Retrieve, ComponentsMonitoringDetails (which
+// exposes component IPs/usernames), or any credential checkout endpoint.
 type CyberArkConnector struct {
 	domain string
 	cfg    config.ConnectorConfig
@@ -40,13 +41,24 @@ type cyberArkCountResp struct {
 	Count *int `json:"count"`
 }
 
-type cyberArkComponentDetail struct {
-	ComponentID string `json:"ComponentID"`
-	IsLoggedOn  bool   `json:"IsLoggedOn"`
+// cyberArkComponentSummary mirrors GET /PasswordVault/API/ComponentsMonitoringSummary.
+// Supports official ConnectedComponentCount / ComponentTotalCount fields (zero IPs/usernames)
+// as well as legacy instance-level IsLoggedOn fallbacks.
+type cyberArkComponentSummary struct {
+	ComponentID             string `json:"ComponentID"`
+	ComponentName           string `json:"ComponentName"`
+	ConnectedComponentCount *int   `json:"ConnectedComponentCount"`
+	ComponentTotalCount     *int   `json:"ComponentTotalCount"`
+	ComponentSpecificStat   *int   `json:"ComponentSpecificStat"`
+	IsLoggedOn              *bool  `json:"IsLoggedOn"`
 }
 
 type cyberArkMonitoringResp struct {
-	Components []cyberArkComponentDetail `json:"Components"`
+	Components []cyberArkComponentSummary `json:"Components"`
+}
+
+type cyberArkOAuthTokenResp struct {
+	AccessToken string `json:"access_token"`
 }
 
 func (c *CyberArkConnector) Collect(ctx context.Context, tenantID, collectorVersion string, mock bool) (*schema.TelemetryEnvelope, error) {
@@ -76,35 +88,41 @@ func (c *CyberArkConnector) Collect(ctx context.Context, tenantID, collectorVers
 		return nil, fmt.Errorf("cyberark_pvwa: base_url is required")
 	}
 
-	token, loggedIn, err := c.authenticate(ctx, httpClient, baseURL)
+	authHeader, loggedIn, err := c.authenticate(ctx, httpClient, baseURL)
 	if err != nil {
 		return nil, fmt.Errorf("cyberark_pvwa auth failed: %w", err)
 	}
 	if loggedIn {
-		defer c.logoff(context.Background(), httpClient, baseURL, token)
+		defer c.logoff(context.Background(), httpClient, baseURL, authHeader)
 	}
 
 	// 1. Total Safes (GET /Safes?limit=1 -> reads count only)
-	safesCount, err := c.getCount(ctx, httpClient, baseURL+"/Safes?limit=1", token)
+	safesCount, err := c.getCount(ctx, httpClient, baseURL+"/Safes?limit=1", authHeader)
 	if err != nil {
 		return nil, fmt.Errorf("cyberark_pvwa safes query: %w", err)
 	}
 
 	// 2. Total Vaulted Accounts (GET /Accounts?limit=1 -> reads count only)
-	totalAccts, err := c.getCount(ctx, httpClient, baseURL+"/Accounts?limit=1", token)
+	totalAccts, err := c.getCount(ctx, httpClient, baseURL+"/Accounts?limit=1", authHeader)
 	if err != nil {
 		return nil, fmt.Errorf("cyberark_pvwa accounts query: %w", err)
 	}
 
-	// 3. Accounts with CPM rotation failure (GET /Accounts?limit=1&filter=status eq Failure)
-	failedURL := baseURL + "/Accounts?limit=1&filter=" + url.QueryEscape("status eq Failure")
-	failedAccts, err := c.getCount(ctx, httpClient, failedURL, token)
+	// 3. Accounts with CPM / Policy failures (official savedFilter=PolicyFailures)
+	failedURL := baseURL + "/Accounts?limit=1&savedFilter=PolicyFailures"
+	failedAccts, err := c.getCount(ctx, httpClient, failedURL, authHeader)
 	if err != nil {
 		return nil, fmt.Errorf("cyberark_pvwa failed rotation query: %w", err)
 	}
+	if failedAccts < 0 {
+		failedAccts = 0
+	}
+	if failedAccts > totalAccts && totalAccts > 0 {
+		failedAccts = totalAccts
+	}
 
-	// 4. Component Health Summary (GET /ComponentsMonitoringSummary)
-	compResp, err := c.getComponentHealth(ctx, httpClient, baseURL+"/ComponentsMonitoringSummary", token)
+	// 4. Component Health Summary (GET /ComponentsMonitoringSummary — aggregate counts, zero PII/IPs)
+	compResp, err := c.getComponentHealth(ctx, httpClient, baseURL+"/ComponentsMonitoringSummary", authHeader)
 	if err != nil {
 		return nil, fmt.Errorf("cyberark_pvwa components summary: %w", err)
 	}
@@ -119,18 +137,41 @@ func (c *CyberArkConnector) Collect(ctx context.Context, tenantID, collectorVers
 
 	var psmTotal, psmUp, cpmTotal, cpmUp int
 	for _, comp := range compResp.Components {
-		id := strings.ToUpper(comp.ComponentID)
-		if strings.HasPrefix(id, "PSM") {
-			psmTotal++
-			if comp.IsLoggedOn {
-				psmUp++
-			}
+		id := strings.ToUpper(strings.TrimSpace(comp.ComponentID))
+		isPSM := id == "SESSIONMANAGEMENT" || strings.HasPrefix(id, "PSM")
+		isCPM := id == "CPM" || strings.HasPrefix(id, "CPM")
+		if !isPSM && !isCPM {
+			continue
 		}
-		if strings.HasPrefix(id, "CPM") {
-			cpmTotal++
-			if comp.IsLoggedOn {
-				cpmUp++
+
+		var compTotal, compUp int
+		if comp.ComponentTotalCount != nil && comp.ConnectedComponentCount != nil {
+			if *comp.ComponentTotalCount > 0 {
+				compTotal = *comp.ComponentTotalCount
 			}
+			compUp = *comp.ConnectedComponentCount
+			if compUp < 0 {
+				compUp = 0
+			}
+			if compUp > compTotal {
+				compUp = compTotal
+			}
+		} else if comp.IsLoggedOn != nil {
+			compTotal = 1
+			if *comp.IsLoggedOn {
+				compUp = 1
+			}
+		} else {
+			continue
+		}
+
+		if isPSM {
+			psmTotal += compTotal
+			psmUp += compUp
+		}
+		if isCPM {
+			cpmTotal += compTotal
+			cpmUp += compUp
 		}
 	}
 
@@ -141,7 +182,7 @@ func (c *CyberArkConnector) Collect(ctx context.Context, tenantID, collectorVers
 		), nil
 	}
 
-	// Point-in-time non-failure account ratio and component logon availability
+	// Point-in-time non-failure account ratio and component availability
 	cpmHealthyAcctPct := clampPct(float64(totalAccts-failedAccts) / float64(totalAccts) * 100.0)
 	psmAvailPct := clampPct(float64(psmUp) / float64(psmTotal) * 100.0)
 
@@ -153,7 +194,7 @@ func (c *CyberArkConnector) Collect(ctx context.Context, tenantID, collectorVers
 	status := schema.HealthHealthy
 	if (cpmTotal > 0 && cpmUp == 0) || psmUp == 0 {
 		status = schema.HealthOffline
-	} else if cpmHealthyAcctPct < 90.0 || psmAvailPct < 100.0 {
+	} else if cpmHealthyAcctPct < 90.0 || psmAvailPct < 100.0 || (cpmTotal > 0 && cpmUp < cpmTotal) {
 		status = schema.HealthDegraded
 	}
 
@@ -171,11 +212,56 @@ func (c *CyberArkConnector) Collect(ctx context.Context, tenantID, collectorVers
 }
 
 func (c *CyberArkConnector) authenticate(ctx context.Context, client *http.Client, baseURL string) (string, bool, error) {
+	// Mode 1: Pre-supplied session or Bearer token via APIKeyEnv
 	if c.cfg.APIKeyEnv != "" {
 		if tok := strings.TrimSpace(os.Getenv(c.cfg.APIKeyEnv)); tok != "" {
+			authType := strings.ToLower(strings.TrimSpace(c.cfg.AuthType))
+			if (authType == "ispss" || authType == "oauth2" || authType == "bearer") &&
+				!strings.HasPrefix(strings.ToLower(tok), "bearer ") {
+				return "Bearer " + tok, false, nil
+			}
 			return tok, false, nil
 		}
 	}
+
+	// Mode 2: CyberArk Privilege Cloud ISPSS OAuth2 Client Credentials
+	// POST https://<identity-tenant>.id.cyberark.cloud/oauth2/platformtoken
+	if c.cfg.TokenURL != "" && c.cfg.ClientIDEnv != "" && c.cfg.SecretEnv != "" {
+		clientID := strings.TrimSpace(os.Getenv(c.cfg.ClientIDEnv))
+		clientSecret := strings.TrimSpace(os.Getenv(c.cfg.SecretEnv))
+		if clientID != "" && clientSecret != "" {
+			form := url.Values{}
+			form.Set("grant_type", "client_credentials")
+			form.Set("client_id", clientID)
+			form.Set("client_secret", clientSecret)
+
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSpace(c.cfg.TokenURL), strings.NewReader(form.Encode()))
+			if err != nil {
+				return "", false, err
+			}
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Accept", "application/json")
+
+			resp, err := client.Do(req)
+			if err != nil {
+				return "", false, err
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				return "", false, fmt.Errorf("ISPSS oauth2 token endpoint returned HTTP %d", resp.StatusCode)
+			}
+			var out cyberArkOAuthTokenResp
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&out); err != nil {
+				return "", false, fmt.Errorf("decode ISPSS oauth2 token: %w", err)
+			}
+			if strings.TrimSpace(out.AccessToken) == "" {
+				return "", false, fmt.Errorf("empty access_token from CyberArk Identity")
+			}
+			return "Bearer " + strings.TrimSpace(out.AccessToken), false, nil
+		}
+	}
+
+	// Mode 3: Self-Hosted PVWA Logon (POST /PasswordVault/API/Auth/<AuthType>/Logon)
 	if c.cfg.UsernameEnv != "" && c.cfg.PasswordEnv != "" {
 		user := os.Getenv(c.cfg.UsernameEnv)
 		pass := os.Getenv(c.cfg.PasswordEnv)
@@ -216,27 +302,29 @@ func (c *CyberArkConnector) authenticate(ctx context.Context, client *http.Clien
 			return tok, true, nil
 		}
 	}
-	return "", false, fmt.Errorf("set local env var %s (or %s + %s)", c.cfg.APIKeyEnv, c.cfg.UsernameEnv, c.cfg.PasswordEnv)
+
+	return "", false, fmt.Errorf("configure CyberArk credentials via %s, ISPSS (%s + %s + token_url), or PVWA (%s + %s)",
+		c.cfg.APIKeyEnv, c.cfg.ClientIDEnv, c.cfg.SecretEnv, c.cfg.UsernameEnv, c.cfg.PasswordEnv)
 }
 
-func (c *CyberArkConnector) logoff(ctx context.Context, client *http.Client, baseURL, token string) {
+func (c *CyberArkConnector) logoff(ctx context.Context, client *http.Client, baseURL, authHeader string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/Auth/Logoff", nil)
 	if err != nil {
 		return
 	}
-	req.Header.Set("Authorization", token)
+	req.Header.Set("Authorization", authHeader)
 	resp, err := client.Do(req)
 	if err == nil {
 		resp.Body.Close()
 	}
 }
 
-func (c *CyberArkConnector) getCount(ctx context.Context, client *http.Client, endpoint, token string) (int, error) {
+func (c *CyberArkConnector) getCount(ctx context.Context, client *http.Client, endpoint, authHeader string) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("Authorization", token)
+	req.Header.Set("Authorization", authHeader)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := client.Do(req)
@@ -257,12 +345,12 @@ func (c *CyberArkConnector) getCount(ctx context.Context, client *http.Client, e
 	return *out.Count, nil
 }
 
-func (c *CyberArkConnector) getComponentHealth(ctx context.Context, client *http.Client, endpoint, token string) (*cyberArkMonitoringResp, error) {
+func (c *CyberArkConnector) getComponentHealth(ctx context.Context, client *http.Client, endpoint, authHeader string) (*cyberArkMonitoringResp, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", token)
+	req.Header.Set("Authorization", authHeader)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := client.Do(req)

@@ -21,12 +21,19 @@ func TestCyberArkLiveRESTCollect(t *testing.T) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/Safes"):
 			_, _ = w.Write([]byte(`{"count": 142, "value": [{"safeName": "ignored"}]}`))
-		case strings.HasPrefix(r.URL.Path, "/Accounts") && strings.Contains(r.URL.RawQuery, "Failure"):
+		case strings.HasPrefix(r.URL.Path, "/Accounts") && r.URL.Query().Get("savedFilter") == "PolicyFailures":
 			_, _ = w.Write([]byte(`{"count": 10}`))
 		case strings.HasPrefix(r.URL.Path, "/Accounts"):
 			_, _ = w.Write([]byte(`{"count": 450}`))
 		case strings.HasPrefix(r.URL.Path, "/ComponentsMonitoringSummary"):
-			_, _ = w.Write([]byte(`{"Components": [{"ComponentID": "CPM-01", "IsLoggedOn": true}, {"ComponentID": "PSM-01", "IsLoggedOn": true}]}`))
+			// Official CyberArk System Summary wire format (zero IPs/usernames)
+			_, _ = w.Write([]byte(`{
+				"Components": [
+					{"ComponentID": "PVWA", "ComponentName": "Privilege Cloud Portal", "ConnectedComponentCount": 2, "ComponentTotalCount": 2, "ComponentSpecificStat": 18},
+					{"ComponentID": "CPM", "ComponentName": "Central Policy Manager", "ConnectedComponentCount": 2, "ComponentTotalCount": 2, "ComponentSpecificStat": 450},
+					{"ComponentID": "SessionManagement", "ComponentName": "Privileged Session Manager", "ConnectedComponentCount": 2, "ComponentTotalCount": 2, "ComponentSpecificStat": 14}
+				]
+			}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -43,7 +50,7 @@ func TestCyberArkLiveRESTCollect(t *testing.T) {
 	})
 	conn.client = srv.Client()
 
-	env, err := conn.Collect(context.Background(), "tnt_savannah_bank_ke", "1.0.2", false)
+	env, err := conn.Collect(context.Background(), "tnt_savannah_bank_ke", "1.3.0", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -62,5 +69,83 @@ func TestCyberArkLiveRESTCollect(t *testing.T) {
 	// (450 - 10) / 450 = 97.8%
 	if env.Metrics["cpm_rotation_success_pct"] != 97.8 {
 		t.Fatalf("expected 97.8%% CPM rotation success, got %v", env.Metrics["cpm_rotation_success_pct"])
+	}
+	if env.Metrics["psm_session_recording_uptime_pct"] != 100.0 {
+		t.Fatalf("expected 100.0%% PSM availability, got %v", env.Metrics["psm_session_recording_uptime_pct"])
+	}
+}
+
+func TestCyberArkPrivilegeCloudISPSSOAuth2Collect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/oauth2/platformtoken" {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			_ = r.ParseForm()
+			if r.FormValue("grant_type") != "client_credentials" ||
+				r.FormValue("client_id") != "svc-staturix" ||
+				r.FormValue("client_secret") != "top-secret-ispss" {
+				http.Error(w, "invalid client credentials", http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"access_token":"eyJ.ispss.jwt","token_type":"Bearer","expires_in":900}`))
+			return
+		}
+
+		if r.Header.Get("Authorization") != "Bearer eyJ.ispss.jwt" {
+			http.Error(w, "missing bearer token", http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/PasswordVault/API/Safes"):
+			_, _ = w.Write([]byte(`{"count": 60}`))
+		case strings.HasPrefix(r.URL.Path, "/PasswordVault/API/Accounts") && r.URL.Query().Get("savedFilter") == "PolicyFailures":
+			_, _ = w.Write([]byte(`{"count": 5}`))
+		case strings.HasPrefix(r.URL.Path, "/PasswordVault/API/Accounts"):
+			_, _ = w.Write([]byte(`{"count": 200}`))
+		case strings.HasPrefix(r.URL.Path, "/PasswordVault/API/ComponentsMonitoringSummary"):
+			// 1 of 2 SessionManagement instances connected -> DEGRADED (50%)
+			_, _ = w.Write([]byte(`{
+				"Components": [
+					{"ComponentID": "CPM", "ConnectedComponentCount": 1, "ComponentTotalCount": 1},
+					{"ComponentID": "SessionManagement", "ConnectedComponentCount": 1, "ComponentTotalCount": 2}
+				]
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_ISPSS_ID", "svc-staturix")
+	t.Setenv("TEST_ISPSS_SECRET", "top-secret-ispss")
+	conn := NewCyberArkConnector("Identity (PAM)", config.ConnectorConfig{
+		Enabled:       true,
+		IngestionMode: config.ModeCloudPull,
+		BaseURL:       srv.URL + "/PasswordVault/API",
+		TokenURL:      srv.URL + "/oauth2/platformtoken",
+		ClientIDEnv:   "TEST_ISPSS_ID",
+		SecretEnv:     "TEST_ISPSS_SECRET",
+		LicensedQty:   250,
+	})
+	conn.client = srv.Client()
+
+	env, err := conn.Collect(context.Background(), "tnt_savannah_bank_ke", "1.3.0", false)
+	if err != nil {
+		t.Fatalf("unexpected ISPSS collect error: %v", err)
+	}
+	if err := env.Validate(); err != nil {
+		t.Fatalf("zero-PII validation failed: %v", err)
+	}
+	if env.HealthStatus != schema.HealthDegraded {
+		t.Fatalf("expected DEGRADED when 1/2 PSM nodes connected, got %s", env.HealthStatus)
+	}
+	if env.Metrics["psm_session_recording_uptime_pct"] != 50.0 {
+		t.Fatalf("expected 50.0%% PSM availability, got %v", env.Metrics["psm_session_recording_uptime_pct"])
+	}
+	if env.Metrics["cpm_rotation_success_pct"] != 97.5 {
+		t.Fatalf("expected 97.5%% CPM rotation success, got %v", env.Metrics["cpm_rotation_success_pct"])
 	}
 }

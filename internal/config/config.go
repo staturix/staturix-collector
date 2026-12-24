@@ -58,6 +58,7 @@ type ConnectorConfig struct {
 	Enabled        bool          `json:"enabled"`
 	IngestionMode  IngestionMode `json:"ingestion_mode"`
 	BaseURL        string        `json:"base_url"`
+	TokenURL       string        `json:"token_url,omitempty"` // Optional OAuth2 token URL (e.g., CyberArk Identity ISPSS /oauth2/platformtoken)
 	AuthType       string        `json:"auth_type,omitempty"`
 	APIKeyEnv      string        `json:"api_key_env,omitempty"`
 	AccessKeyEnv   string        `json:"access_key_env,omitempty"` // Tenable access key env var
