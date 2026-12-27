@@ -22,6 +22,8 @@ const Version = "1.3.0-pilot-hardened"
 
 var domainMap = map[string]string{
 	"cyberark_pvwa":      "Identity (PAM)",
+	"imperva_waf":        "AppSec & Perimeter",
+	"imperva_dam":        "Data & DB Security",
 	"imperva_waf_dam":    "AppSec & Data",
 	"tenable_exposure":   "Exposure Management",
 	"forcepoint_dlp":     "Data Security (DLP)",

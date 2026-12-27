@@ -141,3 +141,69 @@ func TestImpervaRawTokenNormalizationAndLegacyFallback(t *testing.T) {
 		t.Fatalf("expected 2 legacy services, got %v", env.Metrics["apps_or_dbs_protected_count"])
 	}
 }
+
+func TestImpervaWAFAndDAMScopeIsolation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/conf/gateways":
+			_, _ = w.Write([]byte(`{"gateways":[{"status":"running"},{"status":"running"}]}`))
+		case "/conf/sites":
+			_, _ = w.Write([]byte(`{"sites":["NairobiDC"]}`))
+		case "/conf/serverGroups/NairobiDC":
+			_, _ = w.Write([]byte(`{"server-groups":["DigitalChannels"]}`))
+		case "/conf/webServices/NairobiDC/DigitalChannels":
+			_, _ = w.Write([]byte(`{"web-services":["internet-banking","mobile-api","card-portal"]}`))
+		case "/conf/dbServices/NairobiDC/DigitalChannels":
+			_, _ = w.Write([]byte(`{"db-services":["core-t24-db"]}`))
+		case "/conf/policies/security/webApplicationCustomPolicies":
+			// All WAF policies are strictly blocking (100%)
+			_, _ = w.Write([]byte(`{"policies":[{"enabled":true,"action":"block"},{"enabled":true,"action":"block"}]}`))
+		case "/conf/policies/security/firewallPolicies":
+			_, _ = w.Write([]byte(`{"policies":[{"enabled":true,"action":"block"}]}`))
+		case "/conf/policies/security/dbServiceCustomPolicies":
+			// Core banking DAM policies drifted to alert-only (0% blocking!)
+			_, _ = w.Write([]byte(`{"policies":[{"enabled":true,"action":"alert"},{"enabled":true,"action":"alert"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_IMPERVA_SPLIT_TOK", "split-token-123")
+
+	waf := NewImpervaWAFConnector("AppSec & Perimeter", config.ConnectorConfig{
+		Enabled: true, IngestionMode: config.ModeEdgeCollector, BaseURL: srv.URL, APIKeyEnv: "TEST_IMPERVA_SPLIT_TOK", LicensedQty: 4,
+	})
+	waf.client = srv.Client()
+	wafEnv, err := waf.Collect(context.Background(), "tnt_savannah_bank_ke", "1.3.0", false)
+	if err != nil {
+		t.Fatalf("WAF collect failed: %v", err)
+	}
+	if err := wafEnv.Validate(); err != nil {
+		t.Fatalf("WAF envelope failed schema validation: %v", err)
+	}
+	if wafEnv.Connector != "imperva_waf" || wafEnv.HealthStatus != schema.HealthHealthy {
+		t.Fatalf("expected imperva_waf HEALTHY, got %s %s", wafEnv.Connector, wafEnv.HealthStatus)
+	}
+	if wafEnv.Metrics["apps_or_dbs_protected_count"] != 3 || wafEnv.Metrics["policies_blocking_vs_alert_pct"] != 100 {
+		t.Fatalf("unexpected WAF metrics: %+v", wafEnv.Metrics)
+	}
+
+	dam := NewImpervaDAMConnector("Data & DB Security", config.ConnectorConfig{
+		Enabled: true, IngestionMode: config.ModeEdgeCollector, BaseURL: srv.URL, APIKeyEnv: "TEST_IMPERVA_SPLIT_TOK", LicensedQty: 2,
+	})
+	dam.client = srv.Client()
+	damEnv, err := dam.Collect(context.Background(), "tnt_savannah_bank_ke", "1.3.0", false)
+	if err != nil {
+		t.Fatalf("DAM collect failed: %v", err)
+	}
+	if err := damEnv.Validate(); err != nil {
+		t.Fatalf("DAM envelope failed schema validation: %v", err)
+	}
+	if damEnv.Connector != "imperva_dam" || damEnv.HealthStatus != schema.HealthDegraded {
+		t.Fatalf("expected imperva_dam DEGRADED (unmasked by WAF), got %s %s", damEnv.Connector, damEnv.HealthStatus)
+	}
+	if damEnv.Metrics["apps_or_dbs_protected_count"] != 1 || damEnv.Metrics["policies_blocking_vs_alert_pct"] != 0 {
+		t.Fatalf("unexpected DAM metrics: %+v", damEnv.Metrics)
+	}
+}

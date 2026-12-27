@@ -20,17 +20,40 @@ import (
 //
 // Strictly NEVER accesses HTTP/DB traffic payloads, audit event forensics, or policy write endpoints.
 // Site, server group, service, and policy names are discarded in RAM — only numeric aggregates egress.
+type impervaScope string
+
+const (
+	impervaScopeCombined impervaScope = "combined"
+	impervaScopeWAF      impervaScope = "waf"
+	impervaScopeDAM      impervaScope = "dam"
+)
+
 type ImpervaConnector struct {
+	name   string
+	scope  impervaScope
 	domain string
 	cfg    config.ConnectorConfig
 	client *http.Client
 }
 
 func NewImpervaConnector(domain string, cfg config.ConnectorConfig) *ImpervaConnector {
-	return &ImpervaConnector{domain: domain, cfg: cfg}
+	return &ImpervaConnector{name: "imperva_waf_dam", scope: impervaScopeCombined, domain: domain, cfg: cfg}
 }
 
-func (c *ImpervaConnector) Name() string   { return "imperva_waf_dam" }
+func NewImpervaWAFConnector(domain string, cfg config.ConnectorConfig) *ImpervaConnector {
+	return &ImpervaConnector{name: "imperva_waf", scope: impervaScopeWAF, domain: domain, cfg: cfg}
+}
+
+func NewImpervaDAMConnector(domain string, cfg config.ConnectorConfig) *ImpervaConnector {
+	return &ImpervaConnector{name: "imperva_dam", scope: impervaScopeDAM, domain: domain, cfg: cfg}
+}
+
+func (c *ImpervaConnector) Name() string {
+	if c.name != "" {
+		return c.name
+	}
+	return "imperva_waf_dam"
+}
 func (c *ImpervaConnector) Domain() string { return c.domain }
 
 type errHTTPStatus struct {
@@ -95,20 +118,57 @@ type impervaPoliciesResp struct {
 	Policies []impervaPolicyItem `json:"policies"`
 }
 
-var impervaTypedPolicyPaths = []string{
-	"/conf/policies/security/webApplicationCustomPolicies",
-	"/conf/policies/security/dbServiceCustomPolicies",
-	"/conf/policies/security/firewallPolicies",
+var (
+	impervaWAFPolicyPaths = []string{
+		"/conf/policies/security/webApplicationCustomPolicies",
+		"/conf/policies/security/firewallPolicies",
+	}
+	impervaDAMPolicyPaths = []string{
+		"/conf/policies/security/dbServiceCustomPolicies",
+	}
+	impervaTypedPolicyPaths = []string{
+		"/conf/policies/security/webApplicationCustomPolicies",
+		"/conf/policies/security/dbServiceCustomPolicies",
+		"/conf/policies/security/firewallPolicies",
+	}
+)
+
+func (c *ImpervaConnector) policyPaths() []string {
+	switch c.scope {
+	case impervaScopeWAF:
+		return impervaWAFPolicyPaths
+	case impervaScopeDAM:
+		return impervaDAMPolicyPaths
+	default:
+		return impervaTypedPolicyPaths
+	}
 }
 
 func (c *ImpervaConnector) Collect(ctx context.Context, tenantID, collectorVersion string, mock bool) (*schema.TelemetryEnvelope, error) {
 	if mock {
-		return schema.NewEnvelope(tenantID, collectorVersion, c.Name(), c.domain, schema.HealthHealthy, map[string]float64{
-			"apps_or_dbs_protected_count":    48,
-			"licensed_capacity_utilized_pct": 88.5,
-			"gateway_uptime_pct":             99.9,
-			"policies_blocking_vs_alert_pct": 92.0,
-		}), nil
+		switch c.scope {
+		case impervaScopeWAF:
+			return schema.NewEnvelope(tenantID, collectorVersion, c.Name(), c.domain, schema.HealthHealthy, map[string]float64{
+				"apps_or_dbs_protected_count":    32,
+				"licensed_capacity_utilized_pct": 91.4,
+				"gateway_uptime_pct":             99.9,
+				"policies_blocking_vs_alert_pct": 94.0,
+			}), nil
+		case impervaScopeDAM:
+			return schema.NewEnvelope(tenantID, collectorVersion, c.Name(), c.domain, schema.HealthHealthy, map[string]float64{
+				"apps_or_dbs_protected_count":    18,
+				"licensed_capacity_utilized_pct": 90.0,
+				"gateway_uptime_pct":             99.8,
+				"policies_blocking_vs_alert_pct": 91.0,
+			}), nil
+		default:
+			return schema.NewEnvelope(tenantID, collectorVersion, c.Name(), c.domain, schema.HealthHealthy, map[string]float64{
+				"apps_or_dbs_protected_count":    48,
+				"licensed_capacity_utilized_pct": 88.5,
+				"gateway_uptime_pct":             99.9,
+				"policies_blocking_vs_alert_pct": 92.0,
+			}), nil
+		}
 	}
 
 	httpClient := c.client
@@ -257,20 +317,24 @@ func (c *ImpervaConnector) countProtectedServices(ctx context.Context, client *h
 				if strings.TrimSpace(sgName) == "" {
 					continue
 				}
-				var webResp impervaWebServicesResp
-				webURL := baseURL + "/conf/webServices/" + url.PathEscape(siteName) + "/" + url.PathEscape(sgName)
-				if err := c.getJSON(ctx, client, webURL, sessionCookie, &webResp); err == nil {
-					total += len(webResp.WebServicesDash) + len(webResp.WebServicesCamel)
-				} else if !isHTTPNotFound(err) {
-					return 0, err
+				if c.scope != impervaScopeDAM {
+					var webResp impervaWebServicesResp
+					webURL := baseURL + "/conf/webServices/" + url.PathEscape(siteName) + "/" + url.PathEscape(sgName)
+					if err := c.getJSON(ctx, client, webURL, sessionCookie, &webResp); err == nil {
+						total += len(webResp.WebServicesDash) + len(webResp.WebServicesCamel)
+					} else if !isHTTPNotFound(err) {
+						return 0, err
+					}
 				}
 
-				var dbResp impervaDBServicesResp
-				dbURL := baseURL + "/conf/dbServices/" + url.PathEscape(siteName) + "/" + url.PathEscape(sgName)
-				if err := c.getJSON(ctx, client, dbURL, sessionCookie, &dbResp); err == nil {
-					total += len(dbResp.DBServicesDash) + len(dbResp.DBServicesCamel)
-				} else if !isHTTPNotFound(err) {
-					return 0, err
+				if c.scope != impervaScopeWAF {
+					var dbResp impervaDBServicesResp
+					dbURL := baseURL + "/conf/dbServices/" + url.PathEscape(siteName) + "/" + url.PathEscape(sgName)
+					if err := c.getJSON(ctx, client, dbURL, sessionCookie, &dbResp); err == nil {
+						total += len(dbResp.DBServicesDash) + len(dbResp.DBServicesCamel)
+					} else if !isHTTPNotFound(err) {
+						return 0, err
+					}
 				}
 			}
 			continue
@@ -291,7 +355,7 @@ func (c *ImpervaConnector) collectSecurityPolicies(ctx context.Context, client *
 	var all []impervaPolicyItem
 	foundTypedEndpoint := false
 
-	for _, relPath := range impervaTypedPolicyPaths {
+	for _, relPath := range c.policyPaths() {
 		var resp impervaPoliciesResp
 		err := c.getJSON(ctx, client, baseURL+relPath, sessionCookie, &resp)
 		if err != nil {

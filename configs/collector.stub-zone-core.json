@@ -22,13 +22,21 @@
       "password_env": "STATURIX_CYBERARK_PASS",
       "licensed_qty": 500
     },
-    "imperva_waf_dam": {
+    "imperva_waf": {
       "enabled": true,
       "ingestion_mode": "edge_collector",
       "base_url": "http://127.0.0.1:9090/SecureSphere/api/v1",
       "username_env": "STATURIX_IMPERVA_USER",
       "password_env": "STATURIX_IMPERVA_PASS",
-      "licensed_qty": 55
+      "licensed_qty": 35
+    },
+    "imperva_dam": {
+      "enabled": true,
+      "ingestion_mode": "edge_collector",
+      "base_url": "http://127.0.0.1:9090/SecureSphere/api/v1",
+      "username_env": "STATURIX_IMPERVA_USER",
+      "password_env": "STATURIX_IMPERVA_PASS",
+      "licensed_qty": 20
     }
   }
 }

@@ -52,10 +52,18 @@ var identifier = regexp.MustCompile(`^tnt_[a-z0-9_]{1,96}$`)
 var version = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
 var reason = regexp.MustCompile(`^[a-z0-9_]{1,96}$`)
 var domains = map[string]string{
-	"cyberark_pvwa": "Identity (PAM)", "imperva_waf_dam": "AppSec & Data", "tenable_exposure": "Exposure Management", "forcepoint_dlp": "Data Security (DLP)", "crowdstrike_falcon": "Endpoint / XDR",
+	"cyberark_pvwa":      "Identity (PAM)",
+	"imperva_waf":        "AppSec & Perimeter",
+	"imperva_dam":        "Data & DB Security",
+	"imperva_waf_dam":    "AppSec & Data",
+	"tenable_exposure":   "Exposure Management",
+	"forcepoint_dlp":     "Data Security (DLP)",
+	"crowdstrike_falcon": "Endpoint / XDR",
 }
 var metricNames = map[string]string{
 	"cyberark_pvwa":      "privileged_accounts_vaulted_pct safes_monitored licenses_utilized_pct cpm_rotation_success_pct psm_session_recording_uptime_pct accounts_failed_rotation_count accounts_compliant_policy_pct total_vaulted_accounts",
+	"imperva_waf":        "apps_or_dbs_protected_count licensed_capacity_utilized_pct gateway_uptime_pct policies_blocking_vs_alert_pct gateways_total",
+	"imperva_dam":        "apps_or_dbs_protected_count licensed_capacity_utilized_pct gateway_uptime_pct policies_blocking_vs_alert_pct gateways_total",
 	"imperva_waf_dam":    "apps_or_dbs_protected_count licensed_capacity_utilized_pct gateway_uptime_pct policies_blocking_vs_alert_pct gateways_total",
 	"tenable_exposure":   "assets_scanned_30d assets_licensed licenses_utilized_pct scanners_online_pct scan_completion_rate_pct assets_without_critical_vpr_pct",
 	"forcepoint_dlp":     "endpoints_active_7d endpoints_stale_30d endpoints_licensed licenses_utilized_pct policy_engine_uptime_pct policies_blocking_vs_audit_pct agent_version_compliant_pct",

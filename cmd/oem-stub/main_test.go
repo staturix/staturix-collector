@@ -249,24 +249,25 @@ func TestMultiCollectorZoneIsolation(t *testing.T) {
 	}
 
 	tr := true
-	remoteAllFive := &config.RemoteConfig{
+	remoteAllSix := &config.RemoteConfig{
 		TenantID:            "tnt_savannah_bank_ke",
 		ConfigVersion:       3,
 		PollIntervalMinutes: 240,
 		ConnectorOverrides: map[string]config.ConnectorOverride{
 			"cyberark_pvwa":      {Enabled: &tr},
-			"imperva_waf_dam":    {Enabled: &tr},
+			"imperva_waf":        {Enabled: &tr},
+			"imperva_dam":        {Enabled: &tr},
 			"crowdstrike_falcon": {Enabled: &tr},
 			"tenable_exposure":   {Enabled: &tr},
 			"forcepoint_dlp":     {Enabled: &tr},
 		},
 	}
 
-	coreCfg.ApplyRemoteConfig(remoteAllFive)
-	socCfg.ApplyRemoteConfig(remoteAllFive)
+	coreCfg.ApplyRemoteConfig(remoteAllSix)
+	socCfg.ApplyRemoteConfig(remoteAllSix)
 
-	if len(coreCfg.Connectors) != 2 {
-		t.Fatalf("expected zone-core to keep strictly 2 connectors, got %d", len(coreCfg.Connectors))
+	if len(coreCfg.Connectors) != 3 {
+		t.Fatalf("expected zone-core to keep strictly 3 connectors (cyberark + imperva_waf + imperva_dam), got %d", len(coreCfg.Connectors))
 	}
 	if len(socCfg.Connectors) != 3 {
 		t.Fatalf("expected zone-soc to keep strictly 3 connectors, got %d", len(socCfg.Connectors))

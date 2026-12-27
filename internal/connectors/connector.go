@@ -27,6 +27,10 @@ func NewConnector(name, domain string, cfg config.ConnectorConfig) Connector {
 		return NewCyberArkConnector(domain, cfg)
 	case "crowdstrike_falcon":
 		return NewCrowdStrikeConnector(domain, cfg)
+	case "imperva_waf":
+		return NewImpervaWAFConnector(domain, cfg)
+	case "imperva_dam":
+		return NewImpervaDAMConnector(domain, cfg)
 	case "imperva_waf_dam":
 		return NewImpervaConnector(domain, cfg)
 	case "tenable_exposure":
