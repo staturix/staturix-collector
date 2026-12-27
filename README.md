@@ -2,12 +2,13 @@
 
 Lightweight, zero-inbound, zero-PII security posture collector built in pure Go (zero external runtime dependencies).
 
-## All 5 Wave 1 Strategic OEM Connectors Live
-1. **CyberArk PVWA** (`internal/connectors/cyberark.go`) — Edge Collector / Cloud Pull
-2. **Imperva WAF / DAM** (`internal/connectors/imperva.go`) — SecureSphere MX On-Prem (`edge_collector`)
-3. **Tenable Exposure** (`internal/connectors/tenable.go`) — Dual-mode: Tenable.sc (`edge_collector`) & Tenable.io (`cloud_pull`)
-4. **Forcepoint DLP** (`internal/connectors/forcepoint.go`) — FSM On-Prem (`edge_collector`)
-5. **CrowdStrike Falcon** (`internal/connectors/crowdstrike.go`) — Falcon Cloud API (`cloud_pull`)
+## All 6 Wave 1 Strategic OEM Controls Live (Across 5 OEMs)
+1. **CyberArk PVWA / Privilege Cloud** (`internal/connectors/cyberark.go`) — Edge Collector / ISPSS Cloud Pull
+2. **Imperva WAF** (`imperva_waf`, `internal/connectors/imperva.go`) — SecureSphere MX On-Prem (`edge_collector`)
+3. **Imperva DAM** (`imperva_dam`, `internal/connectors/imperva.go`) — SecureSphere MX On-Prem (`edge_collector`)
+4. **Tenable Exposure** (`internal/connectors/tenable.go`) — Dual-mode: Tenable.sc (`edge_collector`) & Tenable.io (`cloud_pull`)
+5. **Forcepoint DLP** (`internal/connectors/forcepoint.go`) — FSM On-Prem (`edge_collector`)
+6. **CrowdStrike Falcon** (`internal/connectors/crowdstrike.go`) — Falcon Cloud API (`cloud_pull`, EU-1 / US-1 / US-2)
 
 ## Outbound Control Plane Heartbeat (Zero Inbound Ports)
 On every scheduled heartbeat (skipped in `--dry-run` and `--export-only` modes), `staturix-collector` polls `GET /v1/config?tenant_id=...` over the same TLS 1.3 mTLS channel to honor:
@@ -18,8 +19,8 @@ On every scheduled heartbeat (skipped in `--dry-run` and `--export-only` modes),
 ## Verification
 
 ```bash
-# Run all 5 live-REST httptest suites, control-plane mTLS tests & 4-pillar scoring tests
-go test -v ./...
+# Run all live-REST httptest suites, control-plane mTLS tests & race detector
+go test -v -race ./...
 
 # Dry-run mock demo for CAB / Board
 go run ./cmd/staturix-collector --config configs/collector.example.json --mock --dry-run

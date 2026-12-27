@@ -175,16 +175,24 @@ func (c *CyberArkConnector) Collect(ctx context.Context, tenantID, collectorVers
 		}
 	}
 
-	if psmTotal == 0 {
+	if psmTotal == 0 && cpmTotal == 0 {
 		return schema.NewFailureEnvelope(
 			tenantID, collectorVersion, c.Name(), c.domain,
-			schema.OutcomeInvalid, schema.HealthUnknown, "no_psm_components_reported",
+			schema.OutcomeInvalid, schema.HealthUnknown, "no_psm_or_cpm_components_reported",
 		), nil
 	}
 
-	// Point-in-time non-failure account ratio and component availability
-	cpmHealthyAcctPct := clampPct(float64(totalAccts-failedAccts) / float64(totalAccts) * 100.0)
-	psmAvailPct := clampPct(float64(psmUp) / float64(psmTotal) * 100.0)
+	// Separate account policy compliance (Enforcement) from CPM component availability (Health)
+	// so the same ratio is never double-counted across two scoring pillars.
+	acctCompliantPct := clampPct(float64(totalAccts-failedAccts) / float64(totalAccts) * 100.0)
+	cpmAvailPct := acctCompliantPct
+	if cpmTotal > 0 {
+		cpmAvailPct = clampPct(float64(cpmUp) / float64(cpmTotal) * 100.0)
+	}
+	var psmAvailPct float64
+	if psmTotal > 0 {
+		psmAvailPct = clampPct(float64(psmUp) / float64(psmTotal) * 100.0)
+	}
 
 	var licenseUtilPct float64
 	if c.cfg.LicensedQty > 0 {
@@ -192,19 +200,21 @@ func (c *CyberArkConnector) Collect(ctx context.Context, tenantID, collectorVers
 	}
 
 	status := schema.HealthHealthy
-	if (cpmTotal > 0 && cpmUp == 0) || psmUp == 0 {
+	if (cpmTotal > 0 && cpmUp == 0) || (psmTotal > 0 && psmUp == 0) {
 		status = schema.HealthOffline
-	} else if cpmHealthyAcctPct < 90.0 || psmAvailPct < 100.0 || (cpmTotal > 0 && cpmUp < cpmTotal) {
+	} else if acctCompliantPct < 90.0 || (psmTotal > 0 && psmAvailPct < 100.0) || (cpmTotal > 0 && cpmUp < cpmTotal) {
 		status = schema.HealthDegraded
 	}
 
 	metrics := map[string]float64{
-		"safes_monitored":                  float64(safesCount),
-		"total_vaulted_accounts":           float64(totalAccts),
-		"accounts_failed_rotation_count":   float64(failedAccts),
-		"cpm_rotation_success_pct":         cpmHealthyAcctPct,
-		"accounts_compliant_policy_pct":    cpmHealthyAcctPct,
-		"psm_session_recording_uptime_pct": psmAvailPct,
+		"safes_monitored":                float64(safesCount),
+		"total_vaulted_accounts":         float64(totalAccts),
+		"accounts_failed_rotation_count": float64(failedAccts),
+		"cpm_rotation_success_pct":       cpmAvailPct,
+		"accounts_compliant_policy_pct":  acctCompliantPct,
+	}
+	if psmTotal > 0 {
+		metrics["psm_session_recording_uptime_pct"] = psmAvailPct
 	}
 	if c.cfg.LicensedQty > 0 {
 		metrics["licenses_utilized_pct"] = licenseUtilPct
@@ -228,6 +238,10 @@ func (c *CyberArkConnector) authenticate(ctx context.Context, client *http.Clien
 
 	// Mode 2: CyberArk Privilege Cloud ISPSS OAuth2 Client Credentials
 	// POST https://<identity-tenant>.id.cyberark.cloud/oauth2/platformtoken
+	authTypeLower := strings.ToLower(strings.TrimSpace(c.cfg.AuthType))
+	if (authTypeLower == "ispss" || authTypeLower == "oauth2") && strings.TrimSpace(c.cfg.TokenURL) == "" {
+		return "", false, fmt.Errorf("auth_type=%s requires token_url (e.g. https://<tenant>.id.cyberark.cloud/oauth2/platformtoken)", c.cfg.AuthType)
+	}
 	if c.cfg.TokenURL != "" && c.cfg.ClientIDEnv != "" && c.cfg.SecretEnv != "" {
 		clientID := strings.TrimSpace(os.Getenv(c.cfg.ClientIDEnv))
 		clientSecret := strings.TrimSpace(os.Getenv(c.cfg.SecretEnv))

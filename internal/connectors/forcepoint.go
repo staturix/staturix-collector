@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -37,10 +38,16 @@ type fpAuthResp struct {
 }
 
 type fpDeployStatusResp struct {
-	Status     string `json:"status"`
-	Components []struct {
+	Status           string `json:"status"`
+	DeploymentStatus string `json:"deployment_status"`
+	Components       []struct {
 		Status string `json:"status"`
 	} `json:"components"`
+}
+
+type fpEnabledPolicyNamesResp struct {
+	PolicyNames []string `json:"policyNames"`
+	Policies    []string `json:"policies"`
 }
 
 type fpSeverityActionResp struct {
@@ -132,6 +139,10 @@ func (c *ForcepointConnector) Collect(ctx context.Context, tenantID, collectorVe
 		if active7d < 0 {
 			active7d = 0
 		}
+		stale30d := epResp.Stale30d
+		if stale30d < 0 {
+			stale30d = 0
+		}
 		var licenseUtilPct float64
 		if c.cfg.LicensedQty > 0 {
 			licenseUtilPct = clampPct(float64(active7d) / float64(c.cfg.LicensedQty) * 100.0)
@@ -140,7 +151,7 @@ func (c *ForcepointConnector) Collect(ctx context.Context, tenantID, collectorVe
 			agentVersionCompliantPct = clampPct(float64(epResp.VersionCompliant) / float64(active7d) * 100.0)
 		}
 		metrics["endpoints_active_7d"] = float64(active7d)
-		metrics["endpoints_stale_30d"] = float64(epResp.Stale30d)
+		metrics["endpoints_stale_30d"] = float64(stale30d)
 		if c.cfg.LicensedQty > 0 {
 			metrics["endpoints_licensed"] = float64(c.cfg.LicensedQty)
 			metrics["licenses_utilized_pct"] = licenseUtilPct
@@ -226,11 +237,15 @@ func (c *ForcepointConnector) fetchEngineHealth(ctx context.Context, client *htt
 			}
 			return pct, "UP", nil
 		}
-		if deployResp.Status != "" {
-			if isForcepointStatusHealthy(deployResp.Status) {
+		deployState := strings.TrimSpace(deployResp.DeploymentStatus)
+		if deployState == "" {
+			deployState = strings.TrimSpace(deployResp.Status)
+		}
+		if deployState != "" {
+			if isForcepointStatusHealthy(deployState) {
 				return 100.0, "UP", nil
 			}
-			if strings.EqualFold(deployResp.Status, "FAILED") || strings.EqualFold(deployResp.Status, "DOWN") {
+			if strings.EqualFold(deployState, "FAILED") || strings.EqualFold(deployState, "DOWN") {
 				return 0.0, "DOWN", nil
 			}
 			return 75.0, "DEGRADED", nil
@@ -258,15 +273,59 @@ func (c *ForcepointConnector) fetchEngineHealth(ctx context.Context, client *htt
 
 func isForcepointStatusHealthy(st string) bool {
 	switch strings.ToLower(strings.TrimSpace(st)) {
-	case "up", "running", "deployed", "synced", "success", "healthy", "completed":
+	case "up", "running", "deployed", "synced", "success", "healthy", "completed", "no_pending_deployment", "in_progress":
 		return true
 	default:
 		return false
 	}
 }
 
+func isForcepointBlockingAction(action string) bool {
+	act := strings.ToLower(strings.TrimSpace(action))
+	for _, kw := range []string{"block", "quarantine", "drop", "prevent", "deny", "encrypt"} {
+		if strings.Contains(act, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *ForcepointConnector) fetchPolicyEnforcement(ctx context.Context, client *http.Client, baseURL, token string) (int, int, error) {
-	// Official Forcepoint FSM endpoint: GET /policy/rules/severity-action
+	// 1. Official Forcepoint FSM flow: GET /policy/enabled-names?type=dlp -> GET /policy/rules/severity-action?policyName=<name>
+	var namesResp fpEnabledPolicyNamesResp
+	if err := c.getJSON(ctx, client, baseURL+"/policy/enabled-names?type=dlp", token, &namesResp); err == nil {
+		policyNames := namesResp.PolicyNames
+		if len(policyNames) == 0 {
+			policyNames = namesResp.Policies
+		}
+		if len(policyNames) > 0 {
+			var blocking, total int
+			const maxPolicies = 50
+			for i, name := range policyNames {
+				if i >= maxPolicies {
+					break
+				}
+				var rulesResp fpSeverityActionResp
+				ep := baseURL + "/policy/rules/severity-action?policyName=" + url.QueryEscape(name)
+				if err := c.getJSON(ctx, client, ep, token, &rulesResp); err == nil && rulesResp.Rules != nil {
+					for _, r := range rulesResp.Rules {
+						if r.Enabled != nil && !*r.Enabled {
+							continue
+						}
+						total++
+						if isForcepointBlockingAction(r.Action) {
+							blocking++
+						}
+					}
+				}
+			}
+			if total > 0 {
+				return blocking, total, nil
+			}
+		}
+	}
+
+	// 2. Direct /policy/rules/severity-action (used by FSM aggregates & local stub)
 	var rulesResp fpSeverityActionResp
 	err := c.getJSON(ctx, client, baseURL+"/policy/rules/severity-action", token, &rulesResp)
 	if err == nil && rulesResp.Rules != nil {
@@ -276,8 +335,7 @@ func (c *ForcepointConnector) fetchPolicyEnforcement(ctx context.Context, client
 				continue
 			}
 			total++
-			act := strings.ToLower(strings.TrimSpace(r.Action))
-			if strings.Contains(act, "block") || strings.Contains(act, "quarantine") || strings.Contains(act, "drop") {
+			if isForcepointBlockingAction(r.Action) {
 				blocking++
 			}
 		}
@@ -286,7 +344,7 @@ func (c *ForcepointConnector) fetchPolicyEnforcement(ctx context.Context, client
 		return 0, 0, err
 	}
 
-	// Fallback: summary proxy GET /policies/summary
+	// 3. Fallback: summary proxy GET /policies/summary
 	var polResp fpPoliciesSummaryResp
 	if err := c.getJSON(ctx, client, baseURL+"/policies/summary", token, &polResp); err != nil {
 		return 0, 0, err

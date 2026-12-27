@@ -115,13 +115,13 @@ type impervaPolicyItem struct {
 }
 
 type impervaPoliciesResp struct {
-	Policies []impervaPolicyItem `json:"policies"`
+	Policies []json.RawMessage `json:"policies"`
 }
 
 var (
+	// Strictly Web Application policies for imperva_waf so L3/L4 firewall rules never mask Alert-Only WAF drift.
 	impervaWAFPolicyPaths = []string{
 		"/conf/policies/security/webApplicationCustomPolicies",
-		"/conf/policies/security/firewallPolicies",
 	}
 	impervaDAMPolicyPaths = []string{
 		"/conf/policies/security/dbServiceCustomPolicies",
@@ -129,7 +129,6 @@ var (
 	impervaTypedPolicyPaths = []string{
 		"/conf/policies/security/webApplicationCustomPolicies",
 		"/conf/policies/security/dbServiceCustomPolicies",
-		"/conf/policies/security/firewallPolicies",
 	}
 )
 
@@ -176,18 +175,18 @@ func (c *ImpervaConnector) Collect(ctx context.Context, tenantID, collectorVersi
 		var err error
 		httpClient, err = newVendorHTTPClient(c.cfg)
 		if err != nil {
-			return nil, fmt.Errorf("imperva_waf_dam: %w", err)
+			return nil, fmt.Errorf("%s: %w", c.Name(), err)
 		}
 	}
 
 	baseURL := strings.TrimRight(c.cfg.BaseURL, "/")
 	if baseURL == "" {
-		return nil, fmt.Errorf("imperva_waf_dam: base_url is required")
+		return nil, fmt.Errorf("%s: base_url is required", c.Name())
 	}
 
 	sessionCookie, loggedIn, err := c.authenticate(ctx, httpClient, baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("imperva_waf_dam auth failed: %w", err)
+		return nil, fmt.Errorf("%s auth failed: %w", c.Name(), err)
 	}
 	if loggedIn {
 		defer c.logout(context.Background(), httpClient, baseURL, sessionCookie)
@@ -196,22 +195,22 @@ func (c *ImpervaConnector) Collect(ctx context.Context, tenantID, collectorVersi
 	// 1. Gateway Health (GET /conf/gateways)
 	var gwResp impervaGatewaysResp
 	if err := c.getJSON(ctx, httpClient, baseURL+"/conf/gateways", sessionCookie, &gwResp); err != nil {
-		return nil, fmt.Errorf("imperva_waf_dam gateways query: %w", err)
+		return nil, fmt.Errorf("%s gateways query: %w", c.Name(), err)
 	}
 	if gwResp.Gateways == nil {
-		return nil, fmt.Errorf("imperva_waf_dam gateways query: missing required 'gateways' array")
+		return nil, fmt.Errorf("%s gateways query: missing required 'gateways' array", c.Name())
 	}
 
-	// 2. Protected Apps & Databases (hierarchical SecureSphere MX sites -> serverGroups -> webServices + dbServices)
+	// 2. Protected Apps & Databases (hierarchical SecureSphere MX sites -> serverGroups -> webServices / dbServices)
 	protectedCount, err := c.countProtectedServices(ctx, httpClient, baseURL, sessionCookie)
 	if err != nil {
-		return nil, fmt.Errorf("imperva_waf_dam sites/services query: %w", err)
+		return nil, fmt.Errorf("%s sites/services query: %w", c.Name(), err)
 	}
 
-	// 3. Security Policies (typed WAF / DAM / Firewall policy endpoints, with fallback to /conf/policies/security)
+	// 3. Security Policies (typed WAF / DAM policy endpoints, with fallback to /conf/policies/security)
 	policies, err := c.collectSecurityPolicies(ctx, httpClient, baseURL, sessionCookie)
 	if err != nil {
-		return nil, fmt.Errorf("imperva_waf_dam policies query: %w", err)
+		return nil, fmt.Errorf("%s policies query: %w", c.Name(), err)
 	}
 
 	// Fail honestly on zero denominators instead of defaulting to 100% HEALTHY
@@ -353,9 +352,37 @@ func (c *ImpervaConnector) countProtectedServices(ctx context.Context, client *h
 	return total, nil
 }
 
+func (c *ImpervaConnector) parseRawPolicies(ctx context.Context, client *http.Client, baseURL, relPath, sessionCookie string, rawList []json.RawMessage) ([]impervaPolicyItem, error) {
+	var out []impervaPolicyItem
+	const maxDetailFetches = 60
+	detailFetches := 0
+
+	for _, raw := range rawList {
+		// Format A: Inline policy object {"enabled": true, "action": "block"}
+		var obj impervaPolicyItem
+		if err := json.Unmarshal(raw, &obj); err == nil && (obj.Action != "" || obj.Enabled) {
+			out = append(out, obj)
+			continue
+		}
+		// Format B: Official SecureSphere MX policy name string ["PolicyA", "PolicyB"] -> GET <relPath>/<policyName>
+		var name string
+		if err := json.Unmarshal(raw, &name); err == nil && strings.TrimSpace(name) != "" {
+			if detailFetches >= maxDetailFetches {
+				break
+			}
+			detailFetches++
+			var detail impervaPolicyItem
+			detailURL := baseURL + relPath + "/" + url.PathEscape(name)
+			if err := c.getJSON(ctx, client, detailURL, sessionCookie, &detail); err == nil {
+				out = append(out, detail)
+			}
+		}
+	}
+	return out, nil
+}
+
 func (c *ImpervaConnector) collectSecurityPolicies(ctx context.Context, client *http.Client, baseURL, sessionCookie string) ([]impervaPolicyItem, error) {
 	var all []impervaPolicyItem
-	foundTypedEndpoint := false
 
 	for _, relPath := range c.policyPaths() {
 		var resp impervaPoliciesResp
@@ -366,25 +393,31 @@ func (c *ImpervaConnector) collectSecurityPolicies(ctx context.Context, client *
 			}
 			return nil, err
 		}
-		foundTypedEndpoint = true
-		if resp.Policies != nil {
-			all = append(all, resp.Policies...)
+		if len(resp.Policies) > 0 {
+			parsed, err := c.parseRawPolicies(ctx, client, baseURL, relPath, sessionCookie, resp.Policies)
+			if err != nil {
+				return nil, err
+			}
+			all = append(all, parsed...)
 		}
 	}
 
-	if foundTypedEndpoint {
+	if len(all) > 0 {
 		return all, nil
 	}
 
-	// Fallback to /conf/policies/security if none of the typed SecureSphere policy paths exist
+	// Fallback to /conf/policies/security if typed custom policy paths are absent or empty
 	var fallback impervaPoliciesResp
 	if err := c.getJSON(ctx, client, baseURL+"/conf/policies/security", sessionCookie, &fallback); err != nil {
+		if isHTTPNotFound(err) {
+			return all, nil
+		}
 		return nil, err
 	}
 	if fallback.Policies == nil {
 		return nil, fmt.Errorf("missing required 'policies' array")
 	}
-	return fallback.Policies, nil
+	return c.parseRawPolicies(ctx, client, baseURL, "/conf/policies/security", sessionCookie, fallback.Policies)
 }
 
 func normalizeImpervaCookie(raw string) string {

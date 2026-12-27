@@ -207,3 +207,42 @@ func TestImpervaWAFAndDAMScopeIsolation(t *testing.T) {
 		t.Fatalf("unexpected DAM metrics: %+v", damEnv.Metrics)
 	}
 }
+
+func TestImpervaStringArrayPolicyNamesAndFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/conf/gateways":
+			_, _ = w.Write([]byte(`{"gateways":[{"status":"Running"}]}`))
+		case "/conf/sites":
+			_, _ = w.Write([]byte(`{"sites":["NairobiDC"]}`))
+		case "/conf/serverGroups/NairobiDC":
+			_, _ = w.Write([]byte(`{"server-groups":["Digital"]}`))
+		case "/conf/webServices/NairobiDC/Digital":
+			_, _ = w.Write([]byte(`{"web-services":["retail-banking"]}`))
+		case "/conf/policies/security/webApplicationCustomPolicies":
+			// Official SecureSphere MX format: array of policy name strings
+			_, _ = w.Write([]byte(`{"policies":["SQLi-Block","XSS-Audit"]}`))
+		case "/conf/policies/security/webApplicationCustomPolicies/SQLi-Block":
+			_, _ = w.Write([]byte(`{"enabled":true,"action":"block"}`))
+		case "/conf/policies/security/webApplicationCustomPolicies/XSS-Audit":
+			_, _ = w.Write([]byte(`{"enabled":true,"action":"none"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_IMPERVA_ARR_TOK", "arr-tok-123")
+	waf := NewImpervaWAFConnector("AppSec & Perimeter", config.ConnectorConfig{
+		Enabled: true, BaseURL: srv.URL, APIKeyEnv: "TEST_IMPERVA_ARR_TOK", LicensedQty: 5,
+	})
+	waf.client = srv.Client()
+
+	env, err := waf.Collect(context.Background(), "tnt_test", "1.3.0", false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if env.Metrics["policies_blocking_vs_alert_pct"] != 50.0 {
+		t.Fatalf("expected 50.0%% blocking from string-array policy resolution, got %v", env.Metrics["policies_blocking_vs_alert_pct"])
+	}
+}

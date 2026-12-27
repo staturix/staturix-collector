@@ -66,9 +66,12 @@ func TestCyberArkLiveRESTCollect(t *testing.T) {
 	if env.Metrics["licenses_utilized_pct"] != 90.0 {
 		t.Fatalf("expected 90.0%% license utilization, got %v", env.Metrics["licenses_utilized_pct"])
 	}
-	// (450 - 10) / 450 = 97.8%
-	if env.Metrics["cpm_rotation_success_pct"] != 97.8 {
-		t.Fatalf("expected 97.8%% CPM rotation success, got %v", env.Metrics["cpm_rotation_success_pct"])
+	// CPM component availability (2/2 = 100%) is separated from account compliance ((450-10)/450 = 97.8%)
+	if env.Metrics["cpm_rotation_success_pct"] != 100.0 {
+		t.Fatalf("expected 100.0%% CPM component availability, got %v", env.Metrics["cpm_rotation_success_pct"])
+	}
+	if env.Metrics["accounts_compliant_policy_pct"] != 97.8 {
+		t.Fatalf("expected 97.8%% account policy compliance, got %v", env.Metrics["accounts_compliant_policy_pct"])
 	}
 	if env.Metrics["psm_session_recording_uptime_pct"] != 100.0 {
 		t.Fatalf("expected 100.0%% PSM availability, got %v", env.Metrics["psm_session_recording_uptime_pct"])
@@ -145,7 +148,55 @@ func TestCyberArkPrivilegeCloudISPSSOAuth2Collect(t *testing.T) {
 	if env.Metrics["psm_session_recording_uptime_pct"] != 50.0 {
 		t.Fatalf("expected 50.0%% PSM availability, got %v", env.Metrics["psm_session_recording_uptime_pct"])
 	}
-	if env.Metrics["cpm_rotation_success_pct"] != 97.5 {
-		t.Fatalf("expected 97.5%% CPM rotation success, got %v", env.Metrics["cpm_rotation_success_pct"])
+	if env.Metrics["cpm_rotation_success_pct"] != 100.0 {
+		t.Fatalf("expected 100.0%% CPM component availability (1/1), got %v", env.Metrics["cpm_rotation_success_pct"])
+	}
+	if env.Metrics["accounts_compliant_policy_pct"] != 97.5 {
+		t.Fatalf("expected 97.5%% account policy compliance, got %v", env.Metrics["accounts_compliant_policy_pct"])
+	}
+}
+
+func TestCyberArkCPMOnlyDeploymentAndMissingISPSSURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/Safes"):
+			_, _ = w.Write([]byte(`{"count": 30}`))
+		case strings.HasPrefix(r.URL.Path, "/Accounts") && r.URL.Query().Get("savedFilter") == "PolicyFailures":
+			_, _ = w.Write([]byte(`{"count": 4}`))
+		case strings.HasPrefix(r.URL.Path, "/Accounts"):
+			_, _ = w.Write([]byte(`{"count": 100}`))
+		case strings.HasPrefix(r.URL.Path, "/ComponentsMonitoringSummary"):
+			_, _ = w.Write([]byte(`{"Components":[{"ComponentID":"CPM","ConnectedComponentCount":1,"ComponentTotalCount":1}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_CYBERARK_TOKEN", "tok")
+	conn := NewCyberArkConnector("Identity (PAM)", config.ConnectorConfig{
+		Enabled: true, BaseURL: srv.URL, APIKeyEnv: "TEST_CYBERARK_TOKEN", LicensedQty: 150,
+	})
+	conn.client = srv.Client()
+
+	env, err := conn.Collect(context.Background(), "tnt_test", "1.3.0", false)
+	if err != nil {
+		t.Fatalf("CPM-only deployment should succeed, got error: %v", err)
+	}
+	if env.HealthStatus != schema.HealthHealthy {
+		t.Fatalf("expected HEALTHY for CPM-only vault, got %s", env.HealthStatus)
+	}
+	if _, hasPSM := env.Metrics["psm_session_recording_uptime_pct"]; hasPSM {
+		t.Fatalf("CPM-only deployment must not emit fake PSM uptime metric")
+	}
+
+	// ISPSS without token_url must fail fast
+	badISPSS := NewCyberArkConnector("Identity (PAM)", config.ConnectorConfig{
+		Enabled: true, BaseURL: srv.URL, AuthType: "ispss", ClientIDEnv: "TEST_ISPSS_ID", SecretEnv: "TEST_ISPSS_SECRET",
+	})
+	badISPSS.client = srv.Client()
+	if _, err := badISPSS.Collect(context.Background(), "tnt_test", "1.3.0", false); err == nil {
+		t.Fatal("expected error when auth_type=ispss has empty token_url")
 	}
 }

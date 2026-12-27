@@ -22,12 +22,21 @@
       "api_key_env": "STATURIX_CYBERARK_TOKEN",
       "licensed_qty": 500
     },
-    "imperva_waf_dam": {
+    "imperva_waf": {
       "enabled": true,
       "ingestion_mode": "edge_collector",
       "base_url": "https://mx.internal.bank.local:8083/SecureSphere/api/v1",
-      "api_key_env": "STATURIX_IMPERVA_TOKEN",
-      "licensed_qty": 55
+      "username_env": "STATURIX_IMPERVA_USER",
+      "password_env": "STATURIX_IMPERVA_PASS",
+      "licensed_qty": 35
+    },
+    "imperva_dam": {
+      "enabled": true,
+      "ingestion_mode": "edge_collector",
+      "base_url": "https://mx.internal.bank.local:8083/SecureSphere/api/v1",
+      "username_env": "STATURIX_IMPERVA_USER",
+      "password_env": "STATURIX_IMPERVA_PASS",
+      "licensed_qty": 20
     }
   }
 }

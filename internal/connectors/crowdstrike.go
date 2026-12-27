@@ -137,9 +137,13 @@ func (c *CrowdStrikeConnector) Collect(ctx context.Context, tenantID, collectorV
 		), nil
 	}
 
-	// Aggregate strictly in RAM
+	// Aggregate strictly in RAM (compute RFM-free % against active7d hosts so 45-day stale hosts don't distort health)
 	sensorsHealthyPct := clampPct(float64(active7d) / float64(totalHosts) * 100.0)
-	rfmFreePct := clampPct(float64(rfmFreeHosts) / float64(totalHosts) * 100.0)
+	rfmDenom := active7d
+	if rfmDenom <= 0 {
+		rfmDenom = totalHosts
+	}
+	rfmFreePct := clampPct(float64(rfmFreeHosts) / float64(rfmDenom) * 100.0)
 
 	var licenseUtilPct float64
 	if c.cfg.LicensedQty > 0 {
@@ -253,46 +257,63 @@ func (c *CrowdStrikeConnector) queryDeviceTotal(ctx context.Context, client *htt
 }
 
 func (c *CrowdStrikeConnector) queryPreventionEnforcementPct(ctx context.Context, client *http.Client, baseURL, token string) (float64, int, error) {
-	endpoint := baseURL + "/policy/combined/prevention/v1?limit=100"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return 0, 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, 0, fmt.Errorf("HTTP %d from %s", resp.StatusCode, endpoint)
-	}
-	var out csPreventionPoliciesResp
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
-		return 0, 0, err
-	}
-	if out.Resources == nil {
-		return 0, 0, fmt.Errorf("missing resources array from %s", endpoint)
-	}
-
+	const pageLimit = 100
+	const maxPages = 5
 	var activePolicies, enforcingPolicies int
-	for _, pol := range out.Resources {
-		if !pol.Enabled {
-			continue
+
+	for page := 0; page < maxPages; page++ {
+		offset := page * pageLimit
+		endpoint := fmt.Sprintf("%s/policy/combined/prevention/v1?limit=%d", baseURL, pageLimit)
+		if offset > 0 {
+			endpoint += fmt.Sprintf("&offset=%d", offset)
 		}
-		activePolicies++
-		if policyHasPreventionEnabled(pol.PreventionSettings) {
-			enforcingPolicies++
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return 0, 0, err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "application/json")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, 0, err
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			resp.Body.Close()
+			return 0, 0, fmt.Errorf("HTTP %d from %s", resp.StatusCode, endpoint)
+		}
+		var out csPreventionPoliciesResp
+		err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out)
+		resp.Body.Close()
+		if err != nil {
+			return 0, 0, err
+		}
+		if out.Resources == nil {
+			return 0, 0, fmt.Errorf("missing resources array from %s", endpoint)
+		}
+
+		for _, pol := range out.Resources {
+			if !pol.Enabled {
+				continue
+			}
+			activePolicies++
+			if policyHasPreventionEnabled(pol.PreventionSettings) {
+				enforcingPolicies++
+			}
+		}
+		if len(out.Resources) < pageLimit {
+			break
 		}
 	}
+
 	if activePolicies == 0 {
 		return 0, 0, nil
 	}
 	return clampPct(float64(enforcingPolicies) / float64(activePolicies) * 100.0), activePolicies, nil
 }
 
+// policyHasPreventionEnabled distinguishes real Prevent/Block mode from Detect-Only policies.
+// In Falcon API payloads, Detect-Only sliders still carry {"detection":"MODERATE","prevention":"DISABLED","enabled":true}.
 func policyHasPreventionEnabled(groups []struct {
 	Settings []struct {
 		Value any `json:"value"`
@@ -300,13 +321,24 @@ func policyHasPreventionEnabled(groups []struct {
 }) bool {
 	for _, grp := range groups {
 		for _, s := range grp.Settings {
-			if m, ok := s.Value.(map[string]any); ok {
-				if prev, ok := m["prevention"].(string); ok && !strings.EqualFold(prev, "DISABLED") {
+			m, ok := s.Value.(map[string]any)
+			if !ok {
+				continue
+			}
+			if prev, hasPrev := m["prevention"].(string); hasPrev {
+				p := strings.ToUpper(strings.TrimSpace(prev))
+				if p != "" && p != "DISABLED" && p != "NONE" {
 					return true
 				}
-				if enabled, ok := m["enabled"].(bool); ok && enabled {
-					return true
-				}
+				// Explicitly disabled prevention slider — do NOT fall through to m["enabled"]
+				continue
+			}
+			// If a setting explicitly configures detection-only without prevention, skip
+			if _, hasDet := m["detection"]; hasDet {
+				continue
+			}
+			if enabled, ok := m["enabled"].(bool); ok && enabled {
+				return true
 			}
 		}
 	}

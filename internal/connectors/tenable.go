@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/staturix/staturix-collector/internal/config"
 	"github.com/staturix/staturix-collector/internal/schema"
@@ -48,6 +49,9 @@ type tenableSCScanResultsResp struct {
 		Usable []struct {
 			Status string `json:"status"`
 		} `json:"usable"`
+		Manageable []struct {
+			Status string `json:"status"`
+		} `json:"manageable"`
 	} `json:"response"`
 }
 
@@ -59,6 +63,12 @@ type tenableIOScannersResp struct {
 	Scanners []struct {
 		Status string `json:"status"`
 	} `json:"scanners"`
+}
+
+type tenableIOScansResp struct {
+	Scans []struct {
+		Status string `json:"status"`
+	} `json:"scans"`
 }
 
 func (c *TenableConnector) Collect(ctx context.Context, tenantID, collectorVersion string, mock bool) (*schema.TelemetryEnvelope, error) {
@@ -114,12 +124,12 @@ func parseFlexibleInt(raw json.RawMessage) int {
 
 func isTenableSCScannerWorking(raw json.RawMessage) bool {
 	s := strings.Trim(strings.TrimSpace(string(raw)), `"`)
-	if strings.EqualFold(s, "working") || strings.EqualFold(s, "on") {
+	if strings.EqualFold(s, "working") || strings.EqualFold(s, "on") || strings.EqualFold(s, "updating plugins") {
 		return true
 	}
 	if n, err := strconv.Atoi(s); err == nil && n > 0 {
-		// Tenable.sc status bitmask: bit 0 (1) indicates Working
-		return (n & 1) == 1
+		// Tenable.sc status bitmask: bit 0 (1) = Working; 16384 = Updating Plugins (transient healthy state)
+		return (n&1) == 1 || (n&16384) == 16384
 	}
 	return false
 }
@@ -140,8 +150,9 @@ func (c *TenableConnector) collectTenableSC(ctx context.Context, client *http.Cl
 		return nil, fmt.Errorf("tenable.sc repositories query: %w", err)
 	}
 
+	since30d := time.Now().UTC().Add(-30 * 24 * time.Hour).Unix()
 	var srResp tenableSCScanResultsResp
-	if err := c.getJSON(ctx, client, baseURL+"/scanResult?fields=status", "x-apikey", authHeader, &srResp); err != nil {
+	if err := c.getJSON(ctx, client, fmt.Sprintf("%s/scanResult?fields=status&startTime=%d", baseURL, since30d), "x-apikey", authHeader, &srResp); err != nil {
 		return nil, fmt.Errorf("tenable.sc scanResult query: %w", err)
 	}
 
@@ -167,7 +178,11 @@ func (c *TenableConnector) collectTenableSC(ctx context.Context, client *http.Cl
 	}
 
 	var scansTotal, scansCompleted int
-	for _, sr := range srResp.Response.Usable {
+	scanList := srResp.Response.Usable
+	if len(scanList) == 0 {
+		scanList = srResp.Response.Manageable
+	}
+	for _, sr := range scanList {
 		scansTotal++
 		if strings.EqualFold(sr.Status, "Completed") {
 			scansCompleted++
@@ -242,6 +257,22 @@ func (c *TenableConnector) collectTenableIO(ctx context.Context, client *http.Cl
 	}
 	scannersOnlinePct := clampPct(float64(scUp) / float64(scTotal) * 100.0)
 
+	// Query Tenable.io /scans to populate scan_completion_rate_pct (powers CBK-VUL-01).
+	var scansTotal, scansCompleted int
+	var scansResp tenableIOScansResp
+	if err := c.getJSON(ctx, client, baseURL+"/scans", "X-ApiKeys", authHeader, &scansResp); err == nil {
+		for _, sc := range scansResp.Scans {
+			st := strings.ToLower(strings.TrimSpace(sc.Status))
+			if st == "" || st == "empty" || st == "draft" {
+				continue
+			}
+			scansTotal++
+			if st == "completed" {
+				scansCompleted++
+			}
+		}
+	}
+
 	totalAssets := *assetsResp.Total
 	if totalAssets < 0 {
 		totalAssets = 0
@@ -254,13 +285,20 @@ func (c *TenableConnector) collectTenableIO(ctx context.Context, client *http.Cl
 	status := schema.HealthHealthy
 	if scUp == 0 {
 		status = schema.HealthOffline
-	} else if scannersOnlinePct < 100.0 {
+	} else if scannersOnlinePct < 100.0 || totalAssets == 0 {
 		status = schema.HealthDegraded
 	}
 
 	metrics := map[string]float64{
 		"assets_scanned_30d":  float64(totalAssets),
 		"scanners_online_pct": scannersOnlinePct,
+	}
+	if scansTotal > 0 {
+		scanCompletionPct := clampPct(float64(scansCompleted) / float64(scansTotal) * 100.0)
+		metrics["scan_completion_rate_pct"] = scanCompletionPct
+		if status == schema.HealthHealthy && scanCompletionPct < 85.0 {
+			status = schema.HealthDegraded
+		}
 	}
 	if c.cfg.LicensedQty > 0 {
 		metrics["assets_licensed"] = float64(c.cfg.LicensedQty)
@@ -284,5 +322,5 @@ func (c *TenableConnector) getJSON(ctx context.Context, client *http.Client, end
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return &errHTTPStatus{StatusCode: resp.StatusCode, Endpoint: endpoint}
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
+	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(out)
 }

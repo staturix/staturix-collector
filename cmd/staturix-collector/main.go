@@ -137,7 +137,9 @@ func main() {
 				log.Printf("[WARN] unknown connector %q skipped", name)
 				continue
 			}
-			env, err := conn.Collect(ctx, cfg.TenantID, Version, *mockMode)
+			connCtx, connCancel := context.WithTimeout(ctx, 45*time.Second)
+			env, err := conn.Collect(connCtx, cfg.TenantID, Version, *mockMode)
+			connCancel()
 			if err != nil {
 				log.Printf("[ERROR] connector %s collection failed (emitting UNAVAILABLE/OFFLINE): %v", name, err)
 				env = schema.NewFailureEnvelope(

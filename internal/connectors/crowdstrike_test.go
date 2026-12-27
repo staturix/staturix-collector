@@ -119,3 +119,54 @@ func TestCrowdStrikeZeroHostsReturnsInvalidNot100Pct(t *testing.T) {
 		t.Fatalf("expected INVALID/UNKNOWN on zero hosts, got %s/%s", env.Outcome, env.HealthStatus)
 	}
 }
+
+func TestCrowdStrikeDetectOnlySliderNotCountedAsEnforcing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/oauth2/token":
+			_, _ = w.Write([]byte(`{"access_token": "cs-bearer-detect"}`))
+		case "/oauth2/revoke":
+			w.WriteHeader(http.StatusOK)
+		case "/devices/queries/devices-scroll/v1":
+			_, _ = w.Write([]byte(`{"meta": {"pagination": {"total": 100}}}`))
+		case "/policy/combined/prevention/v1":
+			// Real Falcon Detect-Only policy: slider has enabled:true AND prevention:"DISABLED"
+			_, _ = w.Write([]byte(`{
+				"resources": [
+					{
+						"enabled": true,
+						"prevention_settings": [
+							{
+								"settings": [
+									{"value": {"enabled": true, "detection": "MODERATE", "prevention": "DISABLED"}}
+								]
+							}
+						]
+					}
+				]
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_CS_ID", "id")
+	t.Setenv("TEST_CS_SECRET", "sec")
+	conn := NewCrowdStrikeConnector("Endpoint / XDR", config.ConnectorConfig{
+		Enabled: true, BaseURL: srv.URL, ClientIDEnv: "TEST_CS_ID", SecretEnv: "TEST_CS_SECRET", LicensedQty: 100,
+	})
+	conn.client = srv.Client()
+
+	env, err := conn.Collect(context.Background(), "tnt_test", "1.3.0", false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if env.Metrics["prevention_policies_enforced_pct"] != 0.0 {
+		t.Fatalf("detect-only slider must NOT count as enforcing; got %v%%", env.Metrics["prevention_policies_enforced_pct"])
+	}
+	if env.HealthStatus != schema.HealthDegraded {
+		t.Fatalf("expected DEGRADED for 0%% prevention enforcement, got %s", env.HealthStatus)
+	}
+}

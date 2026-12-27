@@ -11,21 +11,59 @@ import (
 )
 
 type pluginTemplate struct {
-	Key         string
-	Label       string
-	DefaultMode config.IngestionMode
-	DefaultURL  string
-	APIKeyEnv   string
-	ClientIDEnv string
-	SecretEnv   string
+	Key          string
+	Label        string
+	DefaultMode  config.IngestionMode
+	DefaultURL   string
+	AuthType     string
+	UsernameEnv  string
+	PasswordEnv  string
+	AccessKeyEnv string
+	SecretKeyEnv string
+	ClientIDEnv  string
+	SecretEnv    string
+	OnPremCA     bool
+	DefaultQty   string
+	Unit         string
 }
 
 var wave1Catalog = []pluginTemplate{
-	{"cyberark_pvwa", "CyberArk PVWA (PAM - Live REST Ready)", config.ModeEdgeCollector, "https://pvwa.internal.bank.local/PasswordVault/API", "STATURIX_CYBERARK_TOKEN", "", ""},
-	{"crowdstrike_falcon", "CrowdStrike Falcon (Cloud API - Live REST Ready)", config.ModeCloudPull, "https://api.crowdstrike.com", "", "STATURIX_CS_CLIENT_ID", "STATURIX_CS_CLIENT_SECRET"},
-	{"imperva_waf_dam", "Imperva SecureSphere MX / Cloud WAF", config.ModeEdgeCollector, "https://mx.internal.bank.local:8083/SecureSphere/api/v1", "STATURIX_IMPERVA_TOKEN", "", ""},
-	{"tenable_exposure", "Tenable (.sc On-Prem / .io Cloud)", config.ModeEdgeCollector, "https://tenable.internal.bank.local/rest", "STATURIX_TENABLE_KEYS", "", ""},
-	{"forcepoint_dlp", "Forcepoint DLP (FSM On-Prem)", config.ModeEdgeCollector, "https://fsm.internal.bank.local:9443/dlp/rest/v1", "STATURIX_FORCEPOINT_TOKEN", "", ""},
+	{
+		Key: "cyberark_pvwa", Label: "CyberArk PVWA / Privilege Cloud (PAM)",
+		DefaultMode: config.ModeEdgeCollector, DefaultURL: "https://pvwa.internal.bank.local/PasswordVault/API",
+		AuthType: "CyberArk", UsernameEnv: "STATURIX_CYBERARK_USER", PasswordEnv: "STATURIX_CYBERARK_PASS",
+		OnPremCA: true, DefaultQty: "500", Unit: "accounts",
+	},
+	{
+		Key: "imperva_waf", Label: "Imperva WAF (Web Apps)",
+		DefaultMode: config.ModeEdgeCollector, DefaultURL: "https://mx.internal.bank.local:8083/SecureSphere/api/v1",
+		UsernameEnv: "STATURIX_IMPERVA_USER", PasswordEnv: "STATURIX_IMPERVA_PASS",
+		OnPremCA: true, DefaultQty: "35", Unit: "web apps",
+	},
+	{
+		Key: "imperva_dam", Label: "Imperva DAM (Core Databases)",
+		DefaultMode: config.ModeEdgeCollector, DefaultURL: "https://mx.internal.bank.local:8083/SecureSphere/api/v1",
+		UsernameEnv: "STATURIX_IMPERVA_USER", PasswordEnv: "STATURIX_IMPERVA_PASS",
+		OnPremCA: true, DefaultQty: "20", Unit: "databases",
+	},
+	{
+		Key: "crowdstrike_falcon", Label: "CrowdStrike Falcon (Cloud API)",
+		DefaultMode: config.ModeCloudPull, DefaultURL: "https://api.eu-1.crowdstrike.com",
+		ClientIDEnv: "STATURIX_CROWDSTRIKE_CLIENT_ID", SecretEnv: "STATURIX_CROWDSTRIKE_SECRET",
+		OnPremCA: false, DefaultQty: "4200", Unit: "hosts",
+	},
+	{
+		Key: "tenable_exposure", Label: "Tenable (.sc On-Prem / .io Cloud)",
+		DefaultMode: config.ModeEdgeCollector, DefaultURL: "https://tenable.internal.bank.local/rest",
+		AccessKeyEnv: "STATURIX_TENABLE_ACCESS_KEY", SecretKeyEnv: "STATURIX_TENABLE_SECRET_KEY",
+		OnPremCA: true, DefaultQty: "4200", Unit: "assets",
+	},
+	{
+		Key: "forcepoint_dlp", Label: "Forcepoint DLP (FSM On-Prem)",
+		DefaultMode: config.ModeEdgeCollector, DefaultURL: "https://fsm.internal.bank.local:9443/dlp/rest/v1",
+		UsernameEnv: "STATURIX_FORCEPOINT_USER", PasswordEnv: "STATURIX_FORCEPOINT_PASS",
+		OnPremCA: true, DefaultQty: "4200", Unit: "endpoints",
+	},
 }
 
 func RunWizard(outputPath string) error {
@@ -45,7 +83,7 @@ func RunWizard(outputPath string) error {
 	}
 
 	fmt.Println("=== Staturix Edge Collector — Guided Setup Wizard ===")
-	fmt.Println("No manual JSON editing required. Secrets stay strictly in local env vars.")
+	fmt.Println("No manual JSON editing required. Credentials stay strictly in local env vars.")
 	fmt.Println()
 
 	tenantID := prompt("Tenant ID", "tnt_savannah_bank_ke")
@@ -61,50 +99,64 @@ func RunWizard(outputPath string) error {
 		Paused:           false,
 		KillSwitchFile:   "/etc/staturix-collector/PAUSE_SYNC",
 		AuditLogPath:     "/var/log/staturix-collector/outbound.jsonl",
-		ExportDir:        "./exports",
+		SpoolDir:         "/var/lib/staturix-collector/spool",
+		ExportDir:        "/var/lib/staturix-collector/exports",
 		MTLS: config.MTLSConfig{
-			IngestURL:      "https://ingest.staturix.io/v1/telemetry",
-			ConfigURL:      "https://ingest.staturix.io/v1/config",
+			IngestURL:      "https://ingest.staturix.com/v1/telemetry",
+			ConfigURL:      "https://ingest.staturix.com/v1/config",
 			ClientCertPath: "/etc/staturix-collector/certs/client.crt",
 			ClientKeyPath:  "/etc/staturix-collector/certs/client.key",
-			CACertPath:     "/etc/staturix-collector/certs/staturix-ca.crt",
 			TimeoutSeconds: 30,
 		},
 		Connectors: make(map[string]config.ConnectorConfig),
 	}
 
-	fmt.Println("\nSelect Wave 1 security controls to monitor:")
+	fmt.Println("\nSelect Wave-1 security controls to monitor on this host:")
 	for _, p := range wave1Catalog {
 		ans := strings.ToLower(prompt(fmt.Sprintf("Enable %s? (y/n)", p.Label), "n"))
 		if ans != "y" && ans != "yes" {
-			cfg.Connectors[p.Key] = config.ConnectorConfig{Enabled: false, IngestionMode: p.DefaultMode}
 			continue
 		}
 		modeIn := prompt("  Ingestion mode (edge_collector / cloud_pull / air_gap_export)", string(p.DefaultMode))
 		urlIn := prompt("  Management console / API Base URL", p.DefaultURL)
-		qtyStr := prompt("  Licensed asset/seat count", "1000")
+		caIn := ""
+		if p.OnPremCA {
+			caIn = prompt("  Internal Bank CA cert path (leave blank if public TLS)", "/etc/staturix-collector/certs/internal-ca.crt")
+		}
+		qtyStr := prompt(fmt.Sprintf("  Licensed %s count (0 to skip license tracking)", p.Unit), p.DefaultQty)
 		qty, _ := strconv.Atoi(qtyStr)
+		if qty < 0 {
+			qty = 0
+		}
 
 		cfg.Connectors[p.Key] = config.ConnectorConfig{
 			Enabled:       true,
 			IngestionMode: config.IngestionMode(modeIn),
 			BaseURL:       urlIn,
-			APIKeyEnv:     p.APIKeyEnv,
+			AuthType:      p.AuthType,
+			UsernameEnv:   p.UsernameEnv,
+			PasswordEnv:   p.PasswordEnv,
+			AccessKeyEnv:  p.AccessKeyEnv,
+			SecretKeyEnv:  p.SecretKeyEnv,
 			ClientIDEnv:   p.ClientIDEnv,
 			SecretEnv:     p.SecretEnv,
+			CACertPath:    caIn,
 			LicensedQty:   qty,
 		}
-		if p.APIKeyEnv != "" {
-			fmt.Printf("  -> Reminder: export %s='<read-only-token>' locally before running.\n", p.APIKeyEnv)
-		} else {
-			fmt.Printf("  -> Reminder: export %s and %s locally before running.\n", p.ClientIDEnv, p.SecretEnv)
+		switch {
+		case p.UsernameEnv != "":
+			fmt.Printf("  -> Export %s and %s in your local env file.\n", p.UsernameEnv, p.PasswordEnv)
+		case p.AccessKeyEnv != "":
+			fmt.Printf("  -> Export %s and %s in your local env file.\n", p.AccessKeyEnv, p.SecretKeyEnv)
+		case p.ClientIDEnv != "":
+			fmt.Printf("  -> Export %s and %s in your local env file.\n", p.ClientIDEnv, p.SecretEnv)
 		}
 	}
 
 	if err := config.Save(outputPath, cfg); err != nil {
 		return err
 	}
-	fmt.Printf("\n[OK] Saved validated config to %s\n", outputPath)
-	fmt.Printf("Next step: test locally with:\n  staturix-collector --config %s --dry-run\n", outputPath)
+	fmt.Printf("\n[OK] Saved validated zero-secret config to %s\n", outputPath)
+	fmt.Printf("Next step: verify locally with:\n  staturix-collector --config %s --dry-run\n", outputPath)
 	return nil
 }

@@ -97,7 +97,7 @@ func (s *StubServer) handleStubStatus(w http.ResponseWriter, r *http.Request) {
 		"available_scenarios": validScenarios,
 		"oems": []string{
 			"cyberark_pvwa (/PasswordVault/API & /oauth2/platformtoken)",
-			"imperva_waf_dam (/SecureSphere/api/v1)",
+			"imperva_waf & imperva_dam (/SecureSphere/api/v1)",
 			"crowdstrike_falcon (/crowdstrike)",
 			"tenable_exposure (/tenable-sc/rest & /tenable-io)",
 			"forcepoint_dlp (/forcepoint/dlp/rest/v1)",
@@ -500,6 +500,21 @@ func (s *StubServer) handleTenableIO(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"scanners": []map[string]any{{"status": st}, {"status": st}},
+		})
+	case "/scans":
+		writeJSON(w, http.StatusOK, map[string]any{
+			"scans": []map[string]any{
+				{"status": "completed"},
+				{"status": "completed"},
+				{"status": "completed"},
+				{"status": "completed"},
+				{"status": "completed"},
+				{"status": "completed"},
+				{"status": "completed"},
+				{"status": "completed"},
+				{"status": "completed"},
+				{"status": "aborted"},
+			},
 		})
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unsupported Tenable.io stub path: " + rel})

@@ -157,3 +157,44 @@ func TestForcepointZeroPoliciesReturnsInvalidNot100Pct(t *testing.T) {
 		t.Fatalf("expected INVALID/UNKNOWN for zero active policies, got %s/%s", env.Outcome, env.HealthStatus)
 	}
 }
+
+func TestForcepointEnabledNamesDiscoveryAndNoPendingDeployment(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/deploy/status":
+			_, _ = w.Write([]byte(`{"deployment_status": "NO_PENDING_DEPLOYMENT"}`))
+		case "/policy/enabled-names":
+			_, _ = w.Write([]byte(`{"policyNames": ["Kenya-DPA-PII", "SWIFT-PCI"]}`))
+		case "/policy/rules/severity-action":
+			switch r.URL.Query().Get("policyName") {
+			case "Kenya-DPA-PII":
+				_, _ = w.Write([]byte(`{"rules": [{"enabled": true, "action": "Block"}, {"enabled": true, "action": "Encrypt"}]}`))
+			case "SWIFT-PCI":
+				_, _ = w.Write([]byte(`{"rules": [{"enabled": true, "action": "Block"}]}`))
+			default:
+				http.Error(w, "missing policyName", http.StatusBadRequest)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_FP_TOKEN", "fp-token")
+	conn := NewForcepointConnector("Data Security (DLP)", config.ConnectorConfig{
+		Enabled: true, BaseURL: srv.URL, APIKeyEnv: "TEST_FP_TOKEN", LicensedQty: 1000,
+	})
+	conn.client = srv.Client()
+
+	env, err := conn.Collect(context.Background(), "tnt_test", "1.3.0", false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if env.HealthStatus != schema.HealthHealthy {
+		t.Fatalf("expected HEALTHY, got %s", env.HealthStatus)
+	}
+	if env.Metrics["policy_engine_uptime_pct"] != 100.0 || env.Metrics["policies_blocking_vs_audit_pct"] != 100.0 {
+		t.Fatalf("unexpected metrics: %+v", env.Metrics)
+	}
+}
