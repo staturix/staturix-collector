@@ -256,7 +256,7 @@ func (c *ImpervaConnector) Collect(ctx context.Context, tenantID, collectorVersi
 	status := schema.HealthHealthy
 	if gwUp == 0 {
 		status = schema.HealthOffline
-	} else if gwAvailPct < 100.0 || blockingPct < 75.0 {
+	} else if gwAvailPct < 100.0 || blockingPct < 85.0 {
 		status = schema.HealthDegraded
 	}
 

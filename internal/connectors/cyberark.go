@@ -202,7 +202,7 @@ func (c *CyberArkConnector) Collect(ctx context.Context, tenantID, collectorVers
 	status := schema.HealthHealthy
 	if (cpmTotal > 0 && cpmUp == 0) || (psmTotal > 0 && psmUp == 0) {
 		status = schema.HealthOffline
-	} else if acctCompliantPct < 90.0 || (psmTotal > 0 && psmAvailPct < 100.0) || (cpmTotal > 0 && cpmUp < cpmTotal) {
+	} else if acctCompliantPct < 95.0 || (psmTotal > 0 && psmAvailPct < 100.0) || (cpmTotal > 0 && cpmUp < cpmTotal) {
 		status = schema.HealthDegraded
 	}
 

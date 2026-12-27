@@ -153,7 +153,7 @@ func (c *CrowdStrikeConnector) Collect(ctx context.Context, tenantID, collectorV
 	status := schema.HealthHealthy
 	if active7d == 0 {
 		status = schema.HealthOffline
-	} else if enforcedPct < 80.0 || sensorsHealthyPct < 85.0 || rfmFreePct < 90.0 {
+	} else if enforcedPct < 90.0 || sensorsHealthyPct < 85.0 || rfmFreePct < 90.0 {
 		status = schema.HealthDegraded
 	}
 

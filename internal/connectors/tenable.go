@@ -201,7 +201,7 @@ func (c *TenableConnector) collectTenableSC(ctx context.Context, client *http.Cl
 	status := schema.HealthHealthy
 	if scUp == 0 {
 		status = schema.HealthOffline
-	} else if scannersOnlinePct < 100.0 || scansTotal == 0 || scanCompletionPct < 85.0 {
+	} else if scannersOnlinePct < 100.0 || scansTotal == 0 || scanCompletionPct < 90.0 {
 		status = schema.HealthDegraded
 	}
 
@@ -296,7 +296,7 @@ func (c *TenableConnector) collectTenableIO(ctx context.Context, client *http.Cl
 	if scansTotal > 0 {
 		scanCompletionPct := clampPct(float64(scansCompleted) / float64(scansTotal) * 100.0)
 		metrics["scan_completion_rate_pct"] = scanCompletionPct
-		if status == schema.HealthHealthy && scanCompletionPct < 85.0 {
+		if status == schema.HealthHealthy && scanCompletionPct < 90.0 {
 			status = schema.HealthDegraded
 		}
 	}

@@ -164,7 +164,7 @@ func (c *ForcepointConnector) Collect(ctx context.Context, tenantID, collectorVe
 	status := schema.HealthHealthy
 	if engineState == "DOWN" || engineUptimePct == 0 {
 		status = schema.HealthOffline
-	} else if engineState == "DEGRADED" || engineUptimePct < 98.0 || blockingPct < 80.0 || (hasEndpointMetrics && agentVersionCompliantPct < 85.0) {
+	} else if engineState == "DEGRADED" || engineUptimePct < 98.0 || blockingPct < 85.0 || (hasEndpointMetrics && agentVersionCompliantPct < 85.0) {
 		status = schema.HealthDegraded
 	}
 
