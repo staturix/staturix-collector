@@ -192,10 +192,12 @@ func (c *TenableConnector) collectTenableSC(ctx context.Context, client *http.Cl
 
 	metrics := map[string]float64{
 		"assets_scanned_30d":       float64(totalAssets),
-		"assets_licensed":          float64(c.cfg.LicensedQty),
-		"licenses_utilized_pct":    licenseUtilPct,
 		"scanners_online_pct":      scannersOnlinePct,
 		"scan_completion_rate_pct": scanCompletionPct,
+	}
+	if c.cfg.LicensedQty > 0 {
+		metrics["assets_licensed"] = float64(c.cfg.LicensedQty)
+		metrics["licenses_utilized_pct"] = licenseUtilPct
 	}
 	return schema.NewEnvelope(tenantID, version, c.Name(), c.domain, status, metrics), nil
 }
@@ -257,10 +259,12 @@ func (c *TenableConnector) collectTenableIO(ctx context.Context, client *http.Cl
 	}
 
 	metrics := map[string]float64{
-		"assets_scanned_30d":    float64(totalAssets),
-		"assets_licensed":       float64(c.cfg.LicensedQty),
-		"licenses_utilized_pct": licenseUtilPct,
-		"scanners_online_pct":   scannersOnlinePct,
+		"assets_scanned_30d":  float64(totalAssets),
+		"scanners_online_pct": scannersOnlinePct,
+	}
+	if c.cfg.LicensedQty > 0 {
+		metrics["assets_licensed"] = float64(c.cfg.LicensedQty)
+		metrics["licenses_utilized_pct"] = licenseUtilPct
 	}
 	return schema.NewEnvelope(tenantID, version, c.Name(), c.domain, status, metrics), nil
 }

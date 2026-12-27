@@ -141,8 +141,10 @@ func (c *ForcepointConnector) Collect(ctx context.Context, tenantID, collectorVe
 		}
 		metrics["endpoints_active_7d"] = float64(active7d)
 		metrics["endpoints_stale_30d"] = float64(epResp.Stale30d)
-		metrics["endpoints_licensed"] = float64(c.cfg.LicensedQty)
-		metrics["licenses_utilized_pct"] = licenseUtilPct
+		if c.cfg.LicensedQty > 0 {
+			metrics["endpoints_licensed"] = float64(c.cfg.LicensedQty)
+			metrics["licenses_utilized_pct"] = licenseUtilPct
+		}
 		metrics["agent_version_compliant_pct"] = agentVersionCompliantPct
 	} else if epErr != nil && !isHTTPNotFound(epErr) {
 		return nil, fmt.Errorf("forcepoint_dlp endpoints summary query: %w", epErr)

@@ -265,8 +265,10 @@ func (c *ImpervaConnector) Collect(ctx context.Context, tenantID, collectorVersi
 		"gateways_total":                 float64(gwTotal),
 		"gateway_uptime_pct":             gwAvailPct,
 		"apps_or_dbs_protected_count":    float64(protectedCount),
-		"licensed_capacity_utilized_pct": licenseUtilPct,
 		"policies_blocking_vs_alert_pct": blockingPct,
+	}
+	if c.cfg.LicensedQty > 0 {
+		metrics["licensed_capacity_utilized_pct"] = licenseUtilPct
 	}
 	return schema.NewEnvelope(tenantID, collectorVersion, c.Name(), c.domain, status, metrics), nil
 }

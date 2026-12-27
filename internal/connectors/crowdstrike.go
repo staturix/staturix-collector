@@ -156,11 +156,13 @@ func (c *CrowdStrikeConnector) Collect(ctx context.Context, tenantID, collectorV
 	metrics := map[string]float64{
 		"hosts_total_enrolled":             float64(totalHosts),
 		"hosts_active_7d":                  float64(active7d),
-		"hosts_licensed":                   float64(c.cfg.LicensedQty),
-		"licenses_utilized_pct":            licenseUtilPct,
 		"sensors_healthy_pct":              sensorsHealthyPct,
 		"sensor_rfm_free_pct":              rfmFreePct,
 		"prevention_policies_enforced_pct": enforcedPct,
+	}
+	if c.cfg.LicensedQty > 0 {
+		metrics["hosts_licensed"] = float64(c.cfg.LicensedQty)
+		metrics["licenses_utilized_pct"] = licenseUtilPct
 	}
 
 	return schema.NewEnvelope(tenantID, collectorVersion, c.Name(), c.domain, status, metrics), nil

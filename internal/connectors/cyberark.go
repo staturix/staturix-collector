@@ -204,8 +204,10 @@ func (c *CyberArkConnector) Collect(ctx context.Context, tenantID, collectorVers
 		"accounts_failed_rotation_count":   float64(failedAccts),
 		"cpm_rotation_success_pct":         cpmHealthyAcctPct,
 		"accounts_compliant_policy_pct":    cpmHealthyAcctPct,
-		"licenses_utilized_pct":            licenseUtilPct,
 		"psm_session_recording_uptime_pct": psmAvailPct,
+	}
+	if c.cfg.LicensedQty > 0 {
+		metrics["licenses_utilized_pct"] = licenseUtilPct
 	}
 
 	return schema.NewEnvelope(tenantID, collectorVersion, c.Name(), c.domain, status, metrics), nil
