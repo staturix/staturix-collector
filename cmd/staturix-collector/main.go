@@ -19,7 +19,7 @@ import (
 	"github.com/staturix/staturix-collector/internal/transport"
 )
 
-const Version = "1.3.0-pilot-hardened"
+const Version = "1.4.0"
 
 var domainMap = map[string]string{
 	"cyberark_pvwa":      "Identity (PAM)",
