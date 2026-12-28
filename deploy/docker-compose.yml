@@ -1,0 +1,28 @@
+services:
+  staturix-collector:
+    image: ghcr.io/staturix/staturix-collector:latest
+    container_name: staturix-collector
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 256m
+    env_file:
+      - /etc/staturix-collector/secrets.env
+    volumes:
+      - /etc/staturix-collector:/etc/staturix-collector:ro
+      - /var/lib/staturix-collector:/var/lib/staturix-collector:rw
+      - /var/log/staturix-collector:/var/log/staturix-collector:rw
+    command:
+      - -config
+      - /etc/staturix-collector/collector.json
+      - -once=false
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
