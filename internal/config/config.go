@@ -67,6 +67,8 @@ type ConnectorConfig struct {
 	PasswordEnv    string        `json:"password_env,omitempty"`
 	ClientIDEnv    string        `json:"client_id_env,omitempty"`
 	SecretEnv      string        `json:"secret_env,omitempty"`
+	BaseDN         string        `json:"base_dn,omitempty"`       // Active Directory LDAPS search base (e.g., DC=bank,DC=local)
+	TenantDomain   string        `json:"tenant_domain,omitempty"` // Entra ID tenant GUID or domain (used when token_url is omitted)
 	CACertPath     string        `json:"ca_cert_path,omitempty"`
 	TimeoutSeconds int           `json:"timeout_seconds,omitempty"`
 	LicensedQty    int           `json:"licensed_qty"`

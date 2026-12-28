@@ -37,6 +37,10 @@ func NewConnector(name, domain string, cfg config.ConnectorConfig) Connector {
 		return NewTenableConnector(domain, cfg)
 	case "forcepoint_dlp":
 		return NewForcepointConnector(domain, cfg)
+	case "entra_id_directory":
+		return NewEntraIDConnector(domain, cfg)
+	case "active_directory":
+		return NewActiveDirectoryConnector(domain, cfg)
 	default:
 		return nil
 	}

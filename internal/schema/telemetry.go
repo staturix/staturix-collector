@@ -59,6 +59,8 @@ var domains = map[string]string{
 	"tenable_exposure":   "Exposure Management",
 	"forcepoint_dlp":     "Data Security (DLP)",
 	"crowdstrike_falcon": "Endpoint / XDR",
+	"entra_id_directory": "Asset & Identity Discovery",
+	"active_directory":   "Asset & Identity Discovery",
 }
 var metricNames = map[string]string{
 	"cyberark_pvwa":      "privileged_accounts_vaulted_pct safes_monitored licenses_utilized_pct cpm_rotation_success_pct psm_session_recording_uptime_pct accounts_failed_rotation_count accounts_compliant_policy_pct total_vaulted_accounts in_scope_assets asset_coverage_pct",
@@ -68,6 +70,8 @@ var metricNames = map[string]string{
 	"tenable_exposure":   "assets_scanned_30d assets_licensed licenses_utilized_pct scanners_online_pct scan_completion_rate_pct assets_without_critical_vpr_pct in_scope_assets asset_coverage_pct",
 	"forcepoint_dlp":     "endpoints_active_7d endpoints_stale_30d endpoints_licensed licenses_utilized_pct policy_engine_uptime_pct policies_blocking_vs_audit_pct agent_version_compliant_pct in_scope_assets asset_coverage_pct",
 	"crowdstrike_falcon": "hosts_active_7d hosts_total_enrolled hosts_licensed licenses_utilized_pct sensors_healthy_pct prevention_policies_enforced_pct sensor_rfm_free_pct in_scope_assets asset_coverage_pct",
+	"entra_id_directory": "endpoints_discovered_active_30d endpoints_discovered_total privileged_accounts_discovered directory_users_enabled",
+	"active_directory":   "endpoints_discovered_active_30d endpoints_discovered_total servers_discovered_active_30d privileged_accounts_discovered",
 }
 
 // Decode rejects unknown envelope fields, trailing JSON and duplicate fields. It never

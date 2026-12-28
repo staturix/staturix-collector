@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"github.com/staturix/staturix-collector/internal/audit"
@@ -28,6 +29,8 @@ var domainMap = map[string]string{
 	"tenable_exposure":   "Exposure Management",
 	"forcepoint_dlp":     "Data Security (DLP)",
 	"crowdstrike_falcon": "Endpoint / XDR",
+	"entra_id_directory": "Asset & Identity Discovery",
+	"active_directory":   "Asset & Identity Discovery",
 }
 
 func pushWithRetry(ctx context.Context, client *transport.Client, env *schema.TelemetryEnvelope, maxAttempts int) error {
@@ -122,12 +125,28 @@ func main() {
 			return intervalChanged
 		}
 
-		// 3. Collect Zero-PII posture summaries from enabled connectors; emit UNAVAILABLE on error
-		var envelopes []*schema.TelemetryEnvelope
+		// 3. Collect Zero-PII posture summaries from enabled connectors.
+		// Phase 3A: Run directory discovery connectors (AD / Entra ID) FIRST to resolve live
+		// in_scope_assets denominators for auto-mode security controls.
+		// Phase 3B: Run security control connectors, applying reconciled in_scope_assets when 0.
+		var dirNames, ctrlNames []string
 		for name, ccfg := range cfg.Connectors {
 			if !ccfg.Enabled {
 				continue
 			}
+			if connectors.IsDirectoryConnector(name) {
+				dirNames = append(dirNames, name)
+			} else {
+				ctrlNames = append(ctrlNames, name)
+			}
+		}
+		sort.Strings(dirNames)
+		sort.Strings(ctrlNames)
+
+		var envelopes []*schema.TelemetryEnvelope
+		var discovered connectors.DiscoveredEstate
+
+		collectOne := func(name string, ccfg config.ConnectorConfig) *schema.TelemetryEnvelope {
 			domain := domainMap[name]
 			if domain == "" {
 				domain = "Security Control"
@@ -135,7 +154,7 @@ func main() {
 			conn := connectors.NewConnector(name, domain, ccfg)
 			if conn == nil {
 				log.Printf("[WARN] unknown connector %q skipped", name)
-				continue
+				return nil
 			}
 			connCtx, connCancel := context.WithTimeout(ctx, 45*time.Second)
 			env, err := conn.Collect(connCtx, cfg.TenantID, Version, *mockMode)
@@ -154,7 +173,24 @@ func main() {
 					schema.OutcomeInvalid, schema.HealthUnknown, "schema_or_pii_guard_rejected",
 				)
 			}
-			envelopes = append(envelopes, env)
+			return env
+		}
+
+		for _, name := range dirNames {
+			if env := collectOne(name, cfg.Connectors[name]); env != nil {
+				discovered.MergeEnvelope(env)
+				envelopes = append(envelopes, env)
+			}
+		}
+
+		for _, name := range ctrlNames {
+			effectiveCfg, autoPopulated := connectors.ReconcileInScopeAssets(name, cfg.Connectors[name], discovered)
+			if autoPopulated {
+				log.Printf("[AUTO-SCOPE] %s in_scope_assets=%d (from directory discovery)", name, effectiveCfg.InScopeAssets)
+			}
+			if env := collectOne(name, effectiveCfg); env != nil {
+				envelopes = append(envelopes, env)
+			}
 		}
 
 		if *dryRun {
