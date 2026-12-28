@@ -46,7 +46,7 @@ These rules govern all code, configuration, packaging, documentation, and releas
   - `tenable_exposure` (`.sc` / `.io`): scan completion `>= 90%`
   - `forcepoint_dlp`: blocking `>= 85%`
   - `cyberark_pvwa`: `accounts_compliant_policy_pct >= 95%`
-- **Hardened Packaging:** Keep container images Google Distroless (`nonroot` UID `65532`), multi-arch (`linux/amd64` + `linux/arm64`), signed with Sigstore Cosign (Keyless OIDC) and SPDX SBOMs via GitHub Actions. Keep `deploy/install-collector.sh`, `deploy/docker-compose.yml`, and `staturix-flyio/docs/manual/` in sync with config changes.
+- **Hardened Packaging:** Keep container images Google Distroless (`nonroot` UID `65532`), multi-arch (`linux/amd64` + `linux/arm64`), signed with Sigstore Cosign (Keyless OIDC) and SPDX SBOMs via GitHub Actions. Keep `README.md`, `deploy/install-collector.sh`, `deploy/docker-compose.yml`, and `staturix-flyio/docs/manual/` in sync with config and release changes.
 
 ---
 
