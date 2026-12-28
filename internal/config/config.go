@@ -70,13 +70,15 @@ type ConnectorConfig struct {
 	CACertPath     string        `json:"ca_cert_path,omitempty"`
 	TimeoutSeconds int           `json:"timeout_seconds,omitempty"`
 	LicensedQty    int           `json:"licensed_qty"`
+	InScopeAssets  int           `json:"in_scope_assets,omitempty"`
 }
 
 // ConnectorOverride represents non-secret control-plane overrides pulled from GET /v1/config.
 // Credentials, env var names, and internal management URLs can NEVER be overridden remotely.
 type ConnectorOverride struct {
-	Enabled     *bool `json:"enabled,omitempty"`
-	LicensedQty *int  `json:"licensed_qty,omitempty"`
+	Enabled       *bool `json:"enabled,omitempty"`
+	LicensedQty   *int  `json:"licensed_qty,omitempty"`
+	InScopeAssets *int  `json:"in_scope_assets,omitempty"`
 }
 
 // RemoteConfig mirrors the non-secret control-plane payload returned by GET /v1/config.
@@ -186,6 +188,9 @@ func (c *Config) ApplyRemoteConfig(remote *RemoteConfig) (bool, int, int) {
 		}
 		if ov.LicensedQty != nil && *ov.LicensedQty >= 0 {
 			existing.LicensedQty = *ov.LicensedQty
+		}
+		if ov.InScopeAssets != nil && *ov.InScopeAssets >= 0 {
+			existing.InScopeAssets = *ov.InScopeAssets
 		}
 		c.Connectors[connName] = existing
 	}

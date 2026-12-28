@@ -219,6 +219,10 @@ func (c *CyberArkConnector) Collect(ctx context.Context, tenantID, collectorVers
 	if c.cfg.LicensedQty > 0 {
 		metrics["licenses_utilized_pct"] = licenseUtilPct
 	}
+	if c.cfg.InScopeAssets > 0 {
+		metrics["in_scope_assets"] = float64(c.cfg.InScopeAssets)
+		metrics["asset_coverage_pct"] = clampPct(float64(totalAccts) / float64(c.cfg.InScopeAssets) * 100.0)
+	}
 
 	return schema.NewEnvelope(tenantID, collectorVersion, c.Name(), c.domain, status, metrics), nil
 }

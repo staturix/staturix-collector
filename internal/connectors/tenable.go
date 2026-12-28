@@ -214,6 +214,10 @@ func (c *TenableConnector) collectTenableSC(ctx context.Context, client *http.Cl
 		metrics["assets_licensed"] = float64(c.cfg.LicensedQty)
 		metrics["licenses_utilized_pct"] = licenseUtilPct
 	}
+	if c.cfg.InScopeAssets > 0 {
+		metrics["in_scope_assets"] = float64(c.cfg.InScopeAssets)
+		metrics["asset_coverage_pct"] = clampPct(float64(totalAssets) / float64(c.cfg.InScopeAssets) * 100.0)
+	}
 	return schema.NewEnvelope(tenantID, version, c.Name(), c.domain, status, metrics), nil
 }
 
@@ -303,6 +307,10 @@ func (c *TenableConnector) collectTenableIO(ctx context.Context, client *http.Cl
 	if c.cfg.LicensedQty > 0 {
 		metrics["assets_licensed"] = float64(c.cfg.LicensedQty)
 		metrics["licenses_utilized_pct"] = licenseUtilPct
+	}
+	if c.cfg.InScopeAssets > 0 {
+		metrics["in_scope_assets"] = float64(c.cfg.InScopeAssets)
+		metrics["asset_coverage_pct"] = clampPct(float64(totalAssets) / float64(c.cfg.InScopeAssets) * 100.0)
 	}
 	return schema.NewEnvelope(tenantID, version, c.Name(), c.domain, status, metrics), nil
 }
